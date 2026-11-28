@@ -9,6 +9,11 @@
   const subscriptions = [];
   let unpatchDispatch = null;
   let unpatchSubscription = null;
+  let unpatchSubscriptionContext = null;
+  let unpatchSpotifyPut = null;
+  let subscriptionDepth = 0;
+  let requestSequence = 0;
+  let latestRequest = null;
   let timer = null;
   let previousSnapshot = "";
 
@@ -81,8 +86,42 @@
           });
         console.log("[SpotifyDiag] native subscription trace enabled");
       }
+      if (typeof subscribe === "function" && typeof api?.put === "function" &&
+          vendetta.patcher?.instead && vendetta.patcher?.after) {
+        unpatchSpotifyPut = vendetta.patcher.after("put", api, (_, result) => {
+          if (subscriptionDepth === 0) return;
+          const sequence = ++requestSequence;
+          saveRequestOutcome(sequence, "pending", null);
+          void Promise.resolve(result).then(
+            value => saveRequestOutcome(sequence, "resolved", value?.status),
+            error => saveRequestOutcome(sequence, "rejected", error?.status ?? error?.response?.status)
+          ).catch(() => {});
+        });
+        unpatchSubscriptionContext = vendetta.patcher.instead(
+          "subscribePlayerStateNotifications", apiModule, (args, original) => {
+            subscriptionDepth++;
+            try { return original(...args); }
+            finally { subscriptionDepth--; }
+          });
+        console.log("[SpotifyDiag] HTTP trace enabled");
+      }
     } catch (error) {
       console.warn("[SpotifyDiag] api shape failed", String(error));
+    }
+  }
+
+  function saveRequestOutcome(sequence, outcome, status) {
+    if (sequence !== requestSequence) return;
+    latestRequest = {
+      outcome,
+      status: Number.isInteger(status) && status >= 100 && status <= 599 ? status : null
+    };
+    reportRequest();
+  }
+
+  function reportRequest() {
+    if (latestRequest) {
+      console.log(`[SpotifyDiag] subscription HTTP ${latestRequest.outcome} ${latestRequest.status ?? "unknown"}`);
     }
   }
 
@@ -169,7 +208,11 @@
         console.log("[SpotifyDiag] dispatch trace enabled");
       }
       reportSnapshot("load");
-      timer = setInterval(() => reportSnapshot("poll"), 1000);
+      let polls = 0;
+      timer = setInterval(() => {
+        reportSnapshot("poll");
+        if (++polls % 10 === 0) reportRequest();
+      }, 1000);
     },
     onUnload() {
       if (timer !== null) clearInterval(timer);
@@ -180,6 +223,14 @@
       try { unpatchSubscription?.(); }
       catch { console.warn("[SpotifyDiag] subscription unpatch failed"); }
       unpatchSubscription = null;
+      try { unpatchSubscriptionContext?.(); }
+      catch { console.warn("[SpotifyDiag] subscription context unpatch failed"); }
+      try { unpatchSpotifyPut?.(); }
+      catch { console.warn("[SpotifyDiag] HTTP trace unpatch failed"); }
+      unpatchSubscriptionContext = null;
+      unpatchSpotifyPut = null;
+      requestSequence++;
+      latestRequest = null;
       while (subscriptions.length) {
         try { subscriptions.pop()(); }
         catch (error) { console.warn("[SpotifyDiag] unsubscribe failed", String(error)); }
