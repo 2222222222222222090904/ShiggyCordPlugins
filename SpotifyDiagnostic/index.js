@@ -8,6 +8,7 @@
   const SpotifyProtocolStore = metro.findByStoreName?.("SpotifyProtocolStore");
   const subscriptions = [];
   let unpatchDispatch = null;
+  let unpatchSubscription = null;
   let timer = null;
   let previousSnapshot = "";
 
@@ -65,6 +66,21 @@
           ? api.subscribePlayerStateNotifications.length
           : null
       });
+      if (typeof subscribe === "function" && vendetta.patcher?.after) {
+        unpatchSubscription = vendetta.patcher.after(
+          "subscribePlayerStateNotifications", apiModule, (_, result) => {
+            console.log("[SpotifyDiag] native subscription called");
+            const report = (outcome, value) => {
+              const status = value?.status;
+              console.log("[SpotifyDiag] native subscription", outcome,
+                Number.isInteger(status) && status >= 100 && status <= 599 ? status : null);
+            };
+            void Promise.resolve(result)
+              .then(value => report("resolved", value), error => report("rejected", error))
+              .catch(() => {});
+          });
+        console.log("[SpotifyDiag] native subscription trace enabled");
+      }
     } catch (error) {
       console.warn("[SpotifyDiag] api shape failed", String(error));
     }
@@ -89,6 +105,9 @@
     return {
       protocolRegistered: registered === null ? null : Boolean(registered),
       hasActiveSocket: Boolean(socket),
+      socketConnected: socket?.connected === true,
+      hasConnectionId: typeof socket?.connectionId === "string" && socket.connectionId.length > 0,
+      privateSession: typeof device?.is_private_session === "boolean" ? device.is_private_session : null,
       hasActiveDevice: Boolean(device),
       hasPlayerState: Boolean(player),
       isPlaying: player?.isPlaying ?? player?.is_playing ?? player?.playing ?? null,
@@ -158,6 +177,9 @@
       try { unpatchDispatch?.(); }
       catch (error) { console.warn("[SpotifyDiag] dispatch unpatch failed", String(error)); }
       unpatchDispatch = null;
+      try { unpatchSubscription?.(); }
+      catch { console.warn("[SpotifyDiag] subscription unpatch failed"); }
+      unpatchSubscription = null;
       while (subscriptions.length) {
         try { subscriptions.pop()(); }
         catch (error) { console.warn("[SpotifyDiag] unsubscribe failed", String(error)); }
