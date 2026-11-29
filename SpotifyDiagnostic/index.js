@@ -167,15 +167,25 @@
     let active = null;
     let player = null;
     let registered = null;
+    let activity = null;
+    let sharing = null;
 
     try { active = SpotifyStore?.getActiveSocketAndDevice?.() ?? null; }
     catch (error) { console.warn("[SpotifyDiag] active read failed", String(error)); }
-    try { player = SpotifyStore?.getPlayerState?.() ?? null; }
-    catch (error) { console.warn("[SpotifyDiag] player read failed", String(error)); }
     try { registered = SpotifyProtocolStore?.isProtocolRegistered?.() ?? null; }
     catch (error) { console.warn("[SpotifyDiag] protocol read failed", String(error)); }
 
     const socket = active?.socket ?? active?.spotifySocket ?? active?.[0] ?? null;
+    const accountId = socket?.accountId;
+    try {
+      if (typeof accountId === "string" && accountId.length > 0) {
+        player = SpotifyStore?.getPlayerState?.(accountId) ?? null;
+      }
+    } catch { console.warn("[SpotifyDiag] player read failed"); }
+    try { activity = SpotifyStore?.getActivity?.() ?? null; }
+    catch { console.warn("[SpotifyDiag] activity read failed"); }
+    try { sharing = SpotifyStore?.shouldShowActivity?.() ?? null; }
+    catch { console.warn("[SpotifyDiag] sharing read failed"); }
     try { attachSocket(socket); }
     catch { console.warn("[SpotifyDiag] socket observer unavailable"); }
     const device = active?.device ?? active?.spotifyDevice ?? active?.[1] ?? null;
@@ -188,7 +198,9 @@
       hasConnectionId: typeof socket?.connectionId === "string" && socket.connectionId.length > 0,
       privateSession: typeof device?.is_private_session === "boolean" ? device.is_private_session : null,
       hasActiveDevice: Boolean(device),
-      hasPlayerState: Boolean(player),
+      hasPlayerState: typeof accountId === "string" && accountId.length > 0 ? Boolean(player) : null,
+      hasActivity: Boolean(activity),
+      shouldShowActivity: typeof sharing === "boolean" ? sharing : null,
       isPlaying: player?.isPlaying ?? player?.is_playing ?? player?.playing ?? null,
       trackId: track?.id ?? player?.trackId ?? player?.track_id ?? null,
       positionMs: player?.position ?? player?.positionMs ?? player?.position_ms ?? null,
@@ -254,6 +266,8 @@
         if (++polls % 10 === 0) {
           reportRequest();
           reportSocket();
+          const state = readSnapshot();
+          console.log(`[SpotifyDiag] presence inputs player=${state.hasPlayerState} activity=${state.hasActivity} sharing=${state.shouldShowActivity}`);
         }
       }, 1000);
     },
