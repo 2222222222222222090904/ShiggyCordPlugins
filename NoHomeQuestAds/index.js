@@ -3,6 +3,7 @@
 
   const unpatches = [];
   const timers = new Set();
+  const noHomeDockAds = Object.freeze([]);
   const paths = [
     "modules/quests/native/QuestDock/QuestDock.tsx",
     "modules/quests/native/QuestDock/QuestDockContentCollapsed.tsx",
@@ -74,14 +75,21 @@
     );
   }
 
-  function refreshQuestDock() {
-    const metro = vendetta.metro;
-    const store = metro.findByStoreName?.("QuestDockStore");
-    const keys = store
-      ? [...new Set([...Object.keys(store), ...Object.getOwnPropertyNames(Object.getPrototypeOf(store) ?? {})])]
-      : [];
-    console.log("[NoHomeQuestAds] QuestDockStore", !!store, keys);
+  function patchHomeDockAdDelivery() {
+    const { metro, patcher } = vendetta;
+    const placement = metro.findByProps?.("AdPlacement", "QuestContent")
+      ?.AdPlacement?.MOBILE_HOME_DOCK_AREA;
+    const store = metro.findByStoreName?.("AdDeliveryStore");
+    if (placement == null || typeof store?.getAdDecisionsForPlacement !== "function") return;
 
+    // The mounted profile bar subscribes to this placement's first ad decision.
+    unpatches.push(patcher.after("getAdDecisionsForPlacement", store, ([requested]) => {
+      if (requested === placement) return noHomeDockAds;
+    }));
+    return store;
+  }
+
+  function refreshStore(store) {
     try { store?.doEmitChanges?.(); }
     catch (error) { console.warn("[NoHomeQuestAds] store refresh failed", String(error)); }
   }
@@ -98,7 +106,7 @@
         vendetta.patcher.instead("isEligibleToBeVisible", store, () => false)
       );
       console.log("[NoHomeQuestAds] disabled QuestDockStore visibility method");
-      return true;
+      return store;
     }
 
     const owners = [store, Object.getPrototypeOf(store)].filter(Boolean);
@@ -114,7 +122,7 @@
         Object.defineProperty(owner, "isEligibleToBeVisible", descriptor);
       });
       console.log("[NoHomeQuestAds] disabled QuestDockStore visibility getter");
-      return true;
+      return store;
     }
 
     console.warn(
@@ -124,15 +132,20 @@
     return false;
   }
 
+  let questStore;
+  let adDeliveryStore;
+
   const plugin = {
     onLoad() {
-      patchQuestDockStore();
+      questStore = patchQuestDockStore();
       patchQuestDockLayout();
+      adDeliveryStore = patchHomeDockAdDelivery();
       patchQuestDock();
+      refreshStore(adDeliveryStore);
       for (const delay of [0, 500, 2000]) {
         const timer = setTimeout(() => {
           timers.delete(timer);
-          refreshQuestDock();
+          refreshStore(questStore);
         }, delay);
         timers.add(timer);
       }
@@ -144,7 +157,9 @@
         try { unpatches.pop()(); }
         catch (error) { console.warn("[NoHomeQuestAds] unpatch failed", String(error)); }
       }
-      refreshQuestDock();
+      refreshStore(questStore);
+      refreshStore(adDeliveryStore);
+      questStore = adDeliveryStore = undefined;
     }
   };
 
