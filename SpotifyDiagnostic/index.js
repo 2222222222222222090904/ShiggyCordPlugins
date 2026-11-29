@@ -15,6 +15,12 @@
   let requestSequence = 0;
   let latestRequest = null;
   let observedSocket = null;
+  let observedHandler = null;
+  let unpatchEventHandler = null;
+  let nativePlayerEvents = 0;
+  let nativePlayerErrors = 0;
+  let playerDispatches = 0;
+  let latestShape = null;
   const incoming = { messages: 0, device: 0, player: 0, playerWithState: 0 };
   let timer = null;
   let previousSnapshot = "";
@@ -140,13 +146,35 @@
         if (entry?.type === "DEVICE_STATE_CHANGED") incoming.device++;
         if (entry?.type !== "PLAYER_STATE_CHANGED") continue;
         incoming.player++;
-        if (entry.event?.state != null) incoming.playerWithState++;
+        const state = entry.event?.state;
+        if (state != null) {
+          incoming.playerWithState++;
+          latestShape = `object=${typeof state === "object"} item=${state.item != null} track=${state.item?.type === "track"} albumImages=${Array.isArray(state.item?.album?.images)} playing=${typeof state.is_playing === "boolean"} device=${state.device != null}`;
+        }
         reportSocket();
       }
     }
   }
 
   function attachSocket(socket) {
+    if (socket !== observedHandler) {
+      unpatchEventHandler?.();
+      unpatchEventHandler = null;
+      observedHandler = socket;
+      if (typeof socket?.handleEvent === "function" && vendetta.patcher?.instead) {
+        try {
+          unpatchEventHandler = vendetta.patcher.instead("handleEvent", socket, (args, original) => {
+            if (args?.[0]?.type !== "PLAYER_STATE_CHANGED") return original(...args);
+            nativePlayerEvents++;
+            try { return original(...args); }
+            catch (error) {
+              nativePlayerErrors++;
+              throw error;
+            }
+          });
+        } catch { console.warn("[SpotifyDiag] native event observer unavailable"); }
+      }
+    }
     const candidate = socket?.socket ?? null;
     if (candidate === observedSocket) return;
     observedSocket?.removeEventListener("message", observeSocketMessage);
@@ -161,6 +189,8 @@
   function reportSocket() {
     if (!observedSocket) return;
     console.log(`[SpotifyDiag] socket counts messages=${incoming.messages} device=${incoming.device} player=${incoming.player} playerWithState=${incoming.playerWithState}`);
+    console.log(`[SpotifyDiag] native event counts hooked=${Boolean(unpatchEventHandler)} player=${nativePlayerEvents} errors=${nativePlayerErrors} dispatched=${playerDispatches}`);
+    if (latestShape) console.log(`[SpotifyDiag] state shape ${latestShape}`);
   }
 
   function readSnapshot() {
@@ -253,6 +283,7 @@
       if (dispatcher?.dispatch && vendetta.patcher?.before) {
         unpatchDispatch = vendetta.patcher.before("dispatch", dispatcher, args => {
           const type = args?.[0]?.type;
+          if (type === "SPOTIFY_PLAYER_STATE") playerDispatches++;
           if (typeof type !== "string" || !type.toUpperCase().includes("SPOTIFY")) return;
           console.log("[SpotifyDiag] dispatch", type, safeKeys(args?.[0]));
           setTimeout(() => reportSnapshot(`dispatch:${type}`), 0);
@@ -291,6 +322,10 @@
       try { attachSocket(null); }
       catch { console.warn("[SpotifyDiag] socket observer cleanup failed"); }
       for (const key of Object.keys(incoming)) incoming[key] = 0;
+      nativePlayerEvents = 0;
+      nativePlayerErrors = 0;
+      playerDispatches = 0;
+      latestShape = null;
       while (subscriptions.length) {
         try { subscriptions.pop()(); }
         catch (error) { console.warn("[SpotifyDiag] unsubscribe failed", String(error)); }
