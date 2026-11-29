@@ -67,30 +67,50 @@
     const hooks = globalThis.bunny?.metro?.findByFilePath?.(
       "modules/quests/native/QuestHooks.native.tsx", false
     );
-    if (typeof hooks?.useIsMobileQuestDockRenderedBase !== "function") return;
+    if (typeof hooks?.useIsMobileQuestDockRenderedBase !== "function") {
+      console.log("[NoHomeQuestAds] profile layout hook unavailable");
+      return;
+    }
 
     // Keep Discord's hook calls intact and use the profile bar's standalone layout.
     unpatches.push(
       vendetta.patcher.after("useIsMobileQuestDockRenderedBase", hooks, () => false)
     );
+    console.log("[NoHomeQuestAds] profile layout hook installed");
   }
 
   function patchHomeDockAdDelivery() {
     const { metro, patcher } = vendetta;
-    const placement = metro.findByProps?.("AdPlacement", "QuestContent")
-      ?.AdPlacement?.MOBILE_HOME_DOCK_AREA;
-    const store = metro.findByStoreName?.("AdDeliveryStore");
-    if (placement == null || typeof store?.getAdDecisionsForPlacement !== "function") return;
+    const findByFilePath = globalThis.bunny?.metro?.findByFilePath;
+    const placementModule = findByFilePath?.(
+      "../discord_common/js/shared/shared-constants/AdPlacement.tsx", false
+    ) ?? metro.findByProps?.("AdPlacement");
+    const placement = placementModule?.AdPlacement?.MOBILE_HOME_DOCK_AREA;
+    const store = findByFilePath?.("modules/ads/AdDeliveryStore.tsx", true)
+      ?? metro.findByStoreName?.("AdDeliveryStore");
+    if (placement == null || typeof store?.getAdDecisionsForPlacement !== "function") {
+      console.log("[NoHomeQuestAds] Home Dock ad hook unavailable", placement != null, !!store);
+      return;
+    }
 
     // The mounted profile bar subscribes to this placement's first ad decision.
-    unpatches.push(patcher.after("getAdDecisionsForPlacement", store, ([requested]) => {
-      if (requested === placement) return noHomeDockAds;
+    let logged = false;
+    unpatches.push(patcher.after("getAdDecisionsForPlacement", store, ([requested], decisions) => {
+      if (requested !== placement) return;
+      if (!logged) {
+        logged = true;
+        console.log("[NoHomeQuestAds] intercepted Home Dock selector", Boolean(decisions?.length));
+      }
+      return noHomeDockAds;
     }));
     return store;
   }
 
   function refreshStore(store) {
-    try { store?.doEmitChanges?.(); }
+    try {
+      if (typeof store?.emitChange === "function") store.emitChange();
+      else store?.doEmitChanges?.();
+    }
     catch (error) { console.warn("[NoHomeQuestAds] store refresh failed", String(error)); }
   }
 
@@ -141,11 +161,11 @@
       patchQuestDockLayout();
       adDeliveryStore = patchHomeDockAdDelivery();
       patchQuestDock();
-      refreshStore(adDeliveryStore);
       for (const delay of [0, 500, 2000]) {
         const timer = setTimeout(() => {
           timers.delete(timer);
           refreshStore(questStore);
+          refreshStore(adDeliveryStore);
         }, delay);
         timers.add(timer);
       }
