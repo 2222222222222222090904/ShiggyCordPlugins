@@ -1,0 +1,8 @@
+{
+  "name": "Spotify Call Pause Fix",
+  "description": "Skips Discord’s automatic Spotify pause while preserving manual pause and listening activity.",
+  "authors": [{"name": "Repository owner"}],
+  "main": "index.js",
+  "vendetta": {"icon": "Spotify"},
+  "hash": "fcddda6c15b2d33db097b1d99ae12115242b1ac712878efc64fcc1d43c93fc0f"
+}
