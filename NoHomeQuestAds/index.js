@@ -62,6 +62,18 @@
     return patched > 0;
   }
 
+  function patchQuestDockLayout() {
+    const hooks = globalThis.bunny?.metro?.findByFilePath?.(
+      "modules/quests/native/QuestHooks.native.tsx", false
+    );
+    if (typeof hooks?.useIsMobileQuestDockRenderedBase !== "function") return;
+
+    // Keep Discord's hook calls intact and use the profile bar's standalone layout.
+    unpatches.push(
+      vendetta.patcher.after("useIsMobileQuestDockRenderedBase", hooks, () => false)
+    );
+  }
+
   function refreshQuestDock() {
     const metro = vendetta.metro;
     const store = metro.findByStoreName?.("QuestDockStore");
@@ -115,6 +127,7 @@
   const plugin = {
     onLoad() {
       patchQuestDockStore();
+      patchQuestDockLayout();
       patchQuestDock();
       for (const delay of [0, 500, 2000]) {
         const timer = setTimeout(() => {
@@ -131,6 +144,7 @@
         try { unpatches.pop()(); }
         catch (error) { console.warn("[NoHomeQuestAds] unpatch failed", String(error)); }
       }
+      refreshQuestDock();
     }
   };
 
