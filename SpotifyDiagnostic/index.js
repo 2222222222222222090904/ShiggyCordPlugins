@@ -14,6 +14,8 @@
   let subscriptionDepth = 0;
   let requestSequence = 0;
   let latestRequest = null;
+  let observedSocket = null;
+  const incoming = { messages: 0, device: 0, player: 0, playerWithState: 0 };
   let timer = null;
   let previousSnapshot = "";
 
@@ -125,6 +127,42 @@
     }
   }
 
+  function observeSocketMessage(message) {
+    incoming.messages++;
+    if (typeof message?.data !== "string") return;
+    let frame;
+    try { frame = JSON.parse(message.data); }
+    catch { return; }
+    if (!Array.isArray(frame?.payloads)) return;
+    for (const payload of frame.payloads) {
+      if (!Array.isArray(payload?.events)) continue;
+      for (const entry of payload.events) {
+        if (entry?.type === "DEVICE_STATE_CHANGED") incoming.device++;
+        if (entry?.type !== "PLAYER_STATE_CHANGED") continue;
+        incoming.player++;
+        if (entry.event?.state != null) incoming.playerWithState++;
+        reportSocket();
+      }
+    }
+  }
+
+  function attachSocket(socket) {
+    const candidate = socket?.socket ?? null;
+    if (candidate === observedSocket) return;
+    observedSocket?.removeEventListener("message", observeSocketMessage);
+    observedSocket = null;
+    if (typeof candidate?.addEventListener !== "function" ||
+        typeof candidate?.removeEventListener !== "function") return;
+    candidate.addEventListener("message", observeSocketMessage);
+    observedSocket = candidate;
+    console.log("[SpotifyDiag] socket observer attached");
+  }
+
+  function reportSocket() {
+    if (!observedSocket) return;
+    console.log(`[SpotifyDiag] socket counts messages=${incoming.messages} device=${incoming.device} player=${incoming.player} playerWithState=${incoming.playerWithState}`);
+  }
+
   function readSnapshot() {
     let active = null;
     let player = null;
@@ -138,6 +176,8 @@
     catch (error) { console.warn("[SpotifyDiag] protocol read failed", String(error)); }
 
     const socket = active?.socket ?? active?.spotifySocket ?? active?.[0] ?? null;
+    try { attachSocket(socket); }
+    catch { console.warn("[SpotifyDiag] socket observer unavailable"); }
     const device = active?.device ?? active?.spotifyDevice ?? active?.[1] ?? null;
     const track = player?.track ?? player?.item ?? null;
 
@@ -211,7 +251,10 @@
       let polls = 0;
       timer = setInterval(() => {
         reportSnapshot("poll");
-        if (++polls % 10 === 0) reportRequest();
+        if (++polls % 10 === 0) {
+          reportRequest();
+          reportSocket();
+        }
       }, 1000);
     },
     onUnload() {
@@ -231,6 +274,9 @@
       unpatchSpotifyPut = null;
       requestSequence++;
       latestRequest = null;
+      try { attachSocket(null); }
+      catch { console.warn("[SpotifyDiag] socket observer cleanup failed"); }
+      for (const key of Object.keys(incoming)) incoming[key] = 0;
       while (subscriptions.length) {
         try { subscriptions.pop()(); }
         catch (error) { console.warn("[SpotifyDiag] unsubscribe failed", String(error)); }
