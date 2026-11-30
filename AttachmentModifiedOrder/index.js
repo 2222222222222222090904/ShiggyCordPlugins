@@ -1,14 +1,14 @@
 (function (exports, vendetta) {
   "use strict";
 
-  const option = "shiggyAttachmentModifiedOrder";
+  const option = "shiggyAttachmentDateTakenOrder";
   let unpatch;
 
   exports.default = {
     onLoad() {
       const native = vendetta.metro.common.ReactNative?.NativeModules?.CameraRollUtils;
       if (globalThis.__PYON_LOADER__?.[option] !== true || typeof native?.getPhotos !== "function") {
-        console.warn("[AttachmentModifiedOrder] This Discord build and Shiggy loader do not expose modified-date sorting");
+        console.warn("[AttachmentDateTakenOrder] This Discord build and Shiggy loader do not expose date-taken sorting");
         return;
       }
 
@@ -17,11 +17,11 @@
         if (options?.assetType !== "All") return;
         if (!logged) {
           logged = true;
-          console.log("[AttachmentModifiedOrder] requested modified-date order for attachment grid");
+          console.log("[AttachmentDateTakenOrder] requested date-taken order for attachment grid");
         }
         return [{ ...options, [option]: true }, ...rest];
       });
-      console.log("[AttachmentModifiedOrder] attachment request hook installed");
+      console.log("[AttachmentDateTakenOrder] attachment request hook installed");
     },
 
     onUnload() {

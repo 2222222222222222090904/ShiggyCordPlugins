@@ -1,6 +1,6 @@
 {
-  "name": "Attachments by Date Modified",
-  "description": "Sorts the Android attachment grid by most recently modified. Requires the matching Shiggy loader.",
+  "name": "Attachments by Date Taken",
+  "description": "Sorts the Android attachment grid by capture date, newest first. Requires the matching Shiggy loader.",
   "authors": [
     {
       "name": "Repository owner"
@@ -10,5 +10,5 @@
   "vendetta": {
     "icon": "ImageIcon"
   },
-  "hash": "a7d9126f66d2066dcee3068337719f7979e8a2cf4e6dc33fc81225a6e37de4e1"
+  "hash": "fa5595bd9f2ffc081789581f72b4c65054747686fac2261208299194bae50acc"
 }
