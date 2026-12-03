@@ -1,0 +1,41 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { brotliCompressSync } from "node:zlib";
+import { fromBase64, decompress } from "./brotli.generated.mjs";
+import { apexId, cloudId, decodeBackup, excludeBuiltIns, getApexBackup } from "./backup-format.mjs";
+
+const id = "123456789012345678";
+const storage = JSON.stringify({
+  accounts: { [id]: { username: "Fixture", token: "synthetic-not-a-session" } },
+  accountOrder: [id],
+  shiggyPreferredAccount: id,
+});
+const data = { plugins: { [apexId]: { enabled: true, storage } }, themes: {}, fonts: { installed: {}, custom: [] } };
+const decode = input => decodeBackup(input, fromBase64, decompress);
+
+test("Cloud Sync v2 compressed backup decodes before sign-in", () => {
+  const file = brotliCompressSync("2\n" + apexId + "\x001\x00" + storage + "\n\n\n").toString("base64");
+  assert.deepEqual(decode(file), data);
+});
+test("JSON backup recovers only a valid explicit account preference", () => {
+  assert.equal(getApexBackup(decode(JSON.stringify(data)).plugins).preferred, id);
+  const old = JSON.parse(storage);
+  delete old.shiggyPreferredAccount;
+  assert.equal(getApexBackup({ [apexId]: { storage: JSON.stringify(old) } }).preferred, null);
+  assert.equal(getApexBackup({ [apexId]: { storage: '{"accounts":{}}' } }).preferred, null);
+});
+test("built-in slots do not reach the external plugin installer", () => {
+  const input = { [apexId]: {}, [cloudId]: {}, "https://example.test/plugin/": {} };
+  assert.deepEqual(Object.keys(excludeBuiltIns(input)), ["https://example.test/plugin/"]);
+});
+test("malformed or oversized files fail before any import", () => {
+  assert.throws(() => decode("not a backup"));
+  assert.throws(() => decode("{}"));
+  assert.throws(() => decode("A".repeat(2_000_001)));
+});
+
+
+test("compressed input cannot expand past the output limit", () => {
+  const compressed = brotliCompressSync("A".repeat(4_000_001)).toString("base64");
+  assert.throws(() => decode(compressed), /size limit/);
+});
