@@ -43,7 +43,7 @@ function parseV2(text) {
 }
 
 function utf8(bytes) {
-  if (typeof TextDecoder === "function") return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  // Some Android TextDecoder implementations throw on the fatal option.
   const parts = [];
   for (let i = 0; i < bytes.length; i += 8192) {
     parts.push(Array.from(bytes.subarray(i, i + 8192), byte => "%" + byte.toString(16).padStart(2, "0")).join(""));

@@ -60,3 +60,24 @@ test("decode errors identify the failed step without echoing input", () => {
   assert.throws(() => decode("AAAA"), { code: "brotli-decode" });
   assert.throws(() => decode(brotliCompressSync("3\n\n\n\n").toString("base64")), { code: "unsupported-version" });
 });
+
+test("valid Unicode backup opens when the platform TextDecoder rejects strict options", () => {
+  const original = globalThis.TextDecoder;
+  const unicodeStorage = storage.replace("Fixture", "Zoë 🐈");
+  const file = brotliCompressSync("2\n" + apexId + "\x001\x00" + unicodeStorage + "\n\n\n").toString("base64");
+  try {
+    globalThis.TextDecoder = class {
+      constructor() {
+        throw new Error("The fatal option is unsupported");
+      }
+    };
+    assert.equal(getApexBackup(decode(file).plugins).accounts[id].username, "Zoë 🐈");
+  } finally {
+    globalThis.TextDecoder = original;
+  }
+});
+
+test("malformed UTF-8 remains an error", () => {
+  const data = Buffer.concat([Buffer.from("2\n"), Buffer.from([0xc0, 0xaf]), Buffer.from("\n\n\n")]);
+  assert.throws(() => decode(brotliCompressSync(data).toString("base64")), { code: "invalid-utf8" });
+});
