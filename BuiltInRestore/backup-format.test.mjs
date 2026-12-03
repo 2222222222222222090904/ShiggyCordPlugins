@@ -81,3 +81,13 @@ test("malformed UTF-8 remains an error", () => {
   const data = Buffer.concat([Buffer.from("2\n"), Buffer.from([0xc0, 0xaf]), Buffer.from("\n\n\n")]);
   assert.throws(() => decode(brotliCompressSync(data).toString("base64")), { code: "invalid-utf8" });
 });
+
+test("exports with a separately padded 41-byte trailer restore the complete backup", () => {
+  const body = "2\n" + apexId + "\x001\x00" + storage + "\n\n\n";
+  const prefix = [body, body + "\n"].map(text => brotliCompressSync(text).toString("base64")).find(block => block.endsWith("="));
+  assert.ok(prefix);
+  const trailer = Buffer.alloc(41, 0x9d).toString("base64");
+  assert.deepEqual(decode(prefix + trailer), data);
+  assert.throws(() => decode(prefix + trailer.slice(1)), { code: "invalid-base64" });
+  assert.throws(() => decode("Zg==" + trailer), { code: "unsupported-version" });
+});

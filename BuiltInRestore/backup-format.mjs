@@ -61,8 +61,13 @@ function parseJsonBackup(text) {
 
 function parseCompressedBackup(text, fromBase64, decompress) {
   const compact = text.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
-  const unpadded = compact.replace(/=+$/, "");
-  if (!unpadded || unpadded.length % 4 === 1 || !/^[A-Za-z0-9+/]+={0,2}$/.test(compact)) {
+  // Some existing Cloud Sync exports append a separate 41-byte block.
+  // Keep the first block only when both boundaries have the observed padding.
+  // The first block must still decompress and parse as a complete v2 backup.
+  const segments = /^([A-Za-z0-9+/]+={1,2})([A-Za-z0-9+/]{55}=)$/.exec(compact);
+  const encoded = segments && segments[1].length % 4 === 0 ? segments[1] : compact;
+  const unpadded = encoded.replace(/=+$/, "");
+  if (!unpadded || unpadded.length % 4 === 1 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) {
     throw new BackupFormatError("invalid-base64");
   }
   let bytes;
