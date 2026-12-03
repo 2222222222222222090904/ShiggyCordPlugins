@@ -37,5 +37,26 @@ test("malformed or oversized files fail before any import", () => {
 
 test("compressed input cannot expand past the output limit", () => {
   const compressed = brotliCompressSync("A".repeat(4_000_001)).toString("base64");
-  assert.throws(() => decode(compressed), /size limit/);
+  assert.throws(() => decode(compressed), { code: "too-large" });
+});
+
+test("current server accepts a final newline and optional fonts", () => {
+  const file = brotliCompressSync("2\n" + apexId + "\x001\x00" + storage + "\n\n\n\n").toString("base64");
+  assert.deepEqual(decode(file), data);
+});
+
+test("legacy Cloud Sync data converts plugin options and keeps saved accounts", () => {
+  const legacy = JSON.stringify({ plugins: [{ id: apexId, enabled: true, options: JSON.parse(storage) }], themes: [] });
+  assert.deepEqual(decode(legacy), data);
+});
+
+test("a quoted or unpadded file still identifies a v2 backup", () => {
+  const file = brotliCompressSync("2\n" + apexId + "\x001\x00" + storage + "\n\n\n").toString("base64url");
+  assert.deepEqual(decode(JSON.stringify(file)), data);
+});
+
+test("decode errors identify the failed step without echoing input", () => {
+  assert.throws(() => decode("not a backup!"), { code: "invalid-base64" });
+  assert.throws(() => decode("AAAA"), { code: "brotli-decode" });
+  assert.throws(() => decode(brotliCompressSync("3\n\n\n\n").toString("base64")), { code: "unsupported-version" });
 });

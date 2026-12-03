@@ -6,7 +6,7 @@ import { after } from "@lib/api/patcher";
 import { settings } from "@lib/api/settings";
 import { registerSection } from "@ui/settings";
 import { findByFilePath, findByProps } from "@metro/wrappers";
-import { apexId, cloudId, decodeBackup, excludeBuiltIns, getApexBackup } from "./backup-format.mjs";
+import { apexId, BackupFormatError, cloudId, decodeBackup, excludeBuiltIns, getApexBackup } from "./backup-format.mjs";
 import { decompress, fromBase64 } from "./brotli.generated.mjs";
 import bundled from "./bundled.generated.json";
 
@@ -49,14 +49,18 @@ function CloudBackupButton({ button }: { button: React.ReactElement<any> }) {
     if (running.current) return;
     running.current = true;
     setBusy(true);
+    let stage = "setup";
     try {
       if (!await prepareBuiltIns()) throw new Error("Built-in restore unavailable");
       await VdPluginManager.startPlugin(cloudId);
       const cloud = VdPluginManager.getInstance(cloudId) as CloudSync | undefined;
       if (!cloud?.readBackup || !cloud.importBackup) throw new Error("Cloud Sync unavailable");
+      stage = "read";
       const text = await cloud.readBackup();
       if (!text) return;
+      stage = "decode";
       const backup = decodeBackup(text, fromBase64, decompress);
+      stage = "preview";
       const accountData = getApexBackup(backup.plugins);
       const plugins = excludeBuiltIns(backup.plugins);
       const number = Object.keys(plugins).length;
@@ -67,6 +71,7 @@ function CloudBackupButton({ button }: { button: React.ReactElement<any> }) {
         "Import",
       )) return;
 
+      stage = "accounts";
       if (accountData?.accountOrder.length) {
         const backend = createMMKVBackend(apexId);
         const previous = await backend.get() as Record<string, any>;
@@ -83,10 +88,19 @@ function CloudBackupButton({ button }: { button: React.ReactElement<any> }) {
         setChoices(accountData.accountOrder.map(id => ({ id, name: combined[id].username })));
         setPreferred(accountData.preferred);
       }
+      stage = "settings";
       await cloud.importBackup({ ...backup, plugins }, backupOptions);
       if (!accountData?.accountOrder.length) Alert.alert("Backup imported", "Sign in to continue.");
-    } catch {
-      Alert.alert("Couldn’t import backup", "Check that the file is a Cloud Sync backup, or sign in to continue.");
+    } catch (error) {
+      const reason = error instanceof BackupFormatError ? error.code : "unexpected";
+      const diagnostic = stage + "/" + reason;
+      console.warn("[ShiggyRestore] Import failed " + diagnostic);
+      const detail = stage === "decode" ? "The selected file was read, but its Cloud Sync data couldn’t be decoded."
+        : stage === "read" ? "The selected file couldn’t be opened."
+        : stage === "accounts" ? "The backup was decoded, but the saved accounts couldn’t be restored."
+        : stage === "settings" ? "The backup was decoded, but some settings couldn’t be restored."
+        : "The backup importer couldn’t finish.";
+      Alert.alert("Couldn’t import backup", detail + "\n\nCode: " + diagnostic);
     } finally {
       running.current = false;
       setBusy(false);
