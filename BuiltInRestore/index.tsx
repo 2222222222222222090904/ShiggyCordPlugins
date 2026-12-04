@@ -9,8 +9,8 @@ import { findByFilePath, findByProps } from "@metro/wrappers";
 import { apexId, BackupFormatError, cloudId, decodeBackup, excludeBuiltIns, getApexBackup } from "./backup-format.mjs";
 import { decompress, fromBase64 } from "./brotli.generated.mjs";
 import bundled from "./bundled.generated.json";
+import { migrateBuiltIn } from "./plugin-migration.mjs";
 
-const experiment = (globalThis as typeof globalThis & { __SHIGGY_RESTORE_TEST__?: boolean }).__SHIGGY_RESTORE_TEST__ === true;
 const pinned = bundled as VendettaPlugin[];
 const backupOptions = { plugins: true, unproxiedPlugins: true, themes: true, fonts: true };
 
@@ -23,8 +23,19 @@ let setup: Promise<boolean> | undefined;
 function prepareBuiltIns() {
   return setup ??= (async () => {
     await awaitStorage(settings, VdPluginManager.plugins);
-    if (!experiment || settings.safeMode?.enabled) return false;
-    for (const plugin of pinned) VdPluginManager.registerBuiltIn(plugin);
+    if (settings.safeMode?.enabled) return false;
+    for (const plugin of pinned) {
+      try {
+        await migrateBuiltIn(plugin, {
+          plugins: VdPluginManager.plugins,
+          backend: createMMKVBackend,
+          register: value => VdPluginManager.registerBuiltIn(value),
+          disableAlias: id => VdPluginManager.retireBuiltInAlias(id),
+        });
+      } catch {
+        console.warn("[ShiggyRestore] Kept existing plugin after migration failed");
+      }
+    }
     return true;
   })().catch(() => {
     setup = undefined;
@@ -51,7 +62,7 @@ function CloudBackupButton({ button }: { button: React.ReactElement<any> }) {
     setBusy(true);
     let stage = "setup";
     try {
-      if (!await prepareBuiltIns()) throw new Error("Built-in restore unavailable");
+      if (!await prepareBuiltIns() || !VdPluginManager.isBuiltIn(cloudId) || !VdPluginManager.isBuiltIn(apexId)) throw new Error("Built-in restore unavailable");
       await VdPluginManager.startPlugin(cloudId);
       const cloud = VdPluginManager.getInstance(cloudId) as CloudSync | undefined;
       if (!cloud?.readBackup || !cloud.importBackup) throw new Error("Cloud Sync unavailable");
@@ -184,14 +195,13 @@ function addWelcomeButton(tree: unknown, depth = 0): { tree: unknown; added: boo
 }
 
 export function initBuiltInRestore() {
-  if (!experiment) return;
   const untap = registerSection({
     name: "ShiggyCord Backup",
     items: pinned.map(plugin => ({
       key: plugin.id === apexId ? "SHIGGY_BUILTIN_APEX" : "SHIGGY_BUILTIN_CLOUD",
       title: () => plugin.id === apexId ? "Account Switcher" : "Cloud Sync",
       render: async () => {
-        if (await prepareBuiltIns()) await VdPluginManager.startPlugin(plugin.id);
+        if (await prepareBuiltIns() && VdPluginManager.isBuiltIn(plugin.id)) await VdPluginManager.startPlugin(plugin.id);
         return { default: VdPluginManager.getSettings(plugin.id) ?? (() => <Text>Feature unavailable</Text>) };
       },
     })),
@@ -225,7 +235,7 @@ export function initBuiltInRestore() {
 }
 
 export async function startBuiltInRestore() {
-  if (experiment && await prepareBuiltIns()) {
-    await Promise.all(pinned.map(plugin => VdPluginManager.startPlugin(plugin.id)));
+  if (await prepareBuiltIns()) {
+    await Promise.all(pinned.filter(plugin => VdPluginManager.isBuiltIn(plugin.id)).map(plugin => VdPluginManager.startPlugin(plugin.id)));
   }
 }

@@ -6,7 +6,7 @@ src = root / "ShiggyCordPlugins/BuiltInRestore"
 app = root / "ShiggyCord"
 core = app / "src/core/builtinRestore"
 core.mkdir(exist_ok=True)
-for name in ("index.tsx", "backup-format.mjs", "brotli.generated.mjs"):
+for name in ("index.tsx", "backup-format.mjs", "brotli.generated.mjs", "plugin-migration.mjs"):
     shutil.copyfile(src / name, core / name)
 
 def change(text, old, new):
@@ -23,6 +23,9 @@ cloud = change(cloud, "onLoad:()=>onLoad,onUnload:()=>onUnload,settings:",
     "onLoad:()=>onLoad,onUnload:()=>onUnload,readBackup:()=>pickFile,importBackup:()=>importData,settings:")
 cloud = change(cloud, "sync.plugins[item.id]={enabled:item.enabled,storage:JSON.stringify(stripNoCloudSync(storage3))}",
     """if(item.id==="https://apexteampl.github.io/Apex-Plugins/MoreAlts/"){var current=vendetta.metro.findByStoreName("UserStore")?.getCurrentUser()?.id;storage3={...storage3,shiggyPreferredAccount:current&&storage3?.accounts?.[current]?current:null}}sync.plugins[item.id]={enabled:item.enabled,storage:JSON.stringify(stripNoCloudSync(storage3))}""")
+cloud = change(cloud, 'if(!(!debug&&vstorage.config.ignoredPlugins.includes(item.id)))', 'if(!vendetta.plugins.isBuiltInAlias?.(item.id)&&!(!debug&&vstorage.config.ignoredPlugins.includes(item.id)))')
+cloud = change(cloud, 'function canImport(id){return id!==vendetta.plugin?.id&&!id.toLowerCase().includes("cloud-sync")}', 'function canImport(id){return !vendetta.plugins.isBuiltInAlias?.(id)&&id!==vendetta.plugin?.id&&!id.toLowerCase().includes("cloud-sync")}')
+cloud = change(cloud, "yield restoreInstalledPluginData(data.plugins,options,", "yield restoreInstalledPluginData(Object.fromEntries(Object.entries(data.plugins).map(([id,item])=>[id,vendetta.plugins.isBuiltIn?.(id)?{...item,enabled:true}:item])),options,")
 apexroot = src / "vendor"
 apex = (apexroot / "apex-index.js").read_bytes()
 assert hashlib.sha256(apex).hexdigest() == "bd8f5107e06baee2d60e93342a1dde1ed5959c4c9dbce9fa1df22b7c8371eb23"
@@ -35,51 +38,8 @@ data = [dict(id=plugin_id, manifest=manifest, enabled=True, update=False, js=js)
 
 p = app / "src/core/vendetta/plugins.ts"
 s = p.read_text(encoding="utf-8")
-s = change(s, "const pluginInstance: Record<string, EvaledPlugin> = {};",
-"""const pluginInstance: Record<string, EvaledPlugin> = {};
-const builtInPlugins = new Set<string>();
-const startingBuiltIns = new Map<string, Promise<void>>();""")
-s = change(s, "  plugins,\n  async pluginFetch", """  plugins,
-  registerBuiltIn(plugin: VendettaPlugin) {
-    builtInPlugins.add(plugin.id);
-    if (plugins[plugin.id]?.js !== plugin.js || !plugins[plugin.id]?.enabled || plugins[plugin.id]?.update) {
-      plugins[plugin.id] = { ...plugin, enabled: true, update: false };
-    }
-  },
-
-  getInstance: (id: string) => pluginInstance[id],
-
-  async updateBuiltInStorage(id: string, data: unknown) {
-    if (!builtInPlugins.has(id)) throw new Error("Expected a built-in plugin");
-    await startingBuiltIns.get(id);
-    const restart = !!pluginInstance[id];
-    if (restart) this.stopPlugin(id, false);
-    await createMMKVBackend(id).set(data);
-    if (restart) await this.startPlugin(id);
-  },
-
-  async pluginFetch""")
-s = change(s, '    if (!id.endsWith("/")) id += "/";\n    const existingPlugin = plugins[id];',
-    '    if (!id.endsWith("/")) id += "/";\n    if (builtInPlugins.has(id)) return;\n    const existingPlugin = plugins[id];')
-s = change(s, '  async startPlugin(id: string) {\n    if (!id.endsWith("/")) id += "/";',
-"""  async startPlugin(id: string) {
-    if (!id.endsWith("/")) id += "/";
-    if (!builtInPlugins.has(id)) return this.loadPlugin(id);
-    if (pluginInstance[id]) return;
-    const current = startingBuiltIns.get(id);
-    if (current) return current;
-    const started = this.loadPlugin(id).finally(() => startingBuiltIns.delete(id));
-    startingBuiltIns.set(id, started);
-    return started;
-  },
-
-  async loadPlugin(id: string) {""")
-s = change(s, '  stopPlugin(id: string, disable = true) {\n    if (!id.endsWith("/")) id += "/";',
-    '  stopPlugin(id: string, disable = true) {\n    if (!id.endsWith("/")) id += "/";\n    if (disable && builtInPlugins.has(id)) return;')
-s = change(s, '  async removePlugin(id: string) {\n    if (!id.endsWith("/")) id += "/";',
-    '  async removePlugin(id: string) {\n    if (!id.endsWith("/")) id += "/";\n    if (builtInPlugins.has(id)) throw new Error("This plugin is built in");')
-s = change(s, 'const enabledIds = allIds.filter((pl) => plugins[pl].enabled);',
-    'const enabledIds = allIds.filter((pl) => plugins[pl].enabled && !builtInPlugins.has(pl));')
+if "registerBuiltIn(plugin: VendettaPlugin)" not in s:
+    exec(compile((src / "base-plugin-overlay.py").read_text(encoding="utf-8"), "base-plugin-overlay.py", "exec"))
 p.write_text(s, encoding="utf-8")
 
 p = app / "src/index.ts"
@@ -91,19 +51,4 @@ s = change(s, '    await Promise.all([\n      VdPluginManager.initPlugins()',
     '    await startBuiltInRestore().catch(() => logger.log("[ShiggyRestore] Built-in add-ons unavailable"));\n\n    await Promise.all([\n      VdPluginManager.initPlugins()')
 p.write_text(s, encoding="utf-8")
 
-manager = root / "ShiggyManager/app/src/main/kotlin/com/aliucord/manager/patcher"
-p = manager / "ShiggyPatchRunner.kt"
-s = change(p.read_text(encoding="utf-8"), "InjectShiggyBundleStep(),", "InjectShiggyBundleStep(options.packageName),")
-p.write_text(s, encoding="utf-8")
-p = manager / "steps/patch/InjectShiggyBundleStep.kt"
-s = p.read_text(encoding="utf-8")
-s = change(s, "class InjectShiggyBundleStep : Step(), KoinComponent {",
-    "class InjectShiggyBundleStep(private val packageName: String) : Step(), KoinComponent {")
-s = change(s, "        val bytes = application.assets.open(BUNDLE_ASSET).use { it.readBytes() }",
-"""        val restoreTest = packageName == "dev.shiggy.cord.c"
-        val asset = if (restoreTest) RESTORE_TEST_BUNDLE else BUNDLE_ASSET
-        val bundle = application.assets.open(asset).use { it.readBytes() }
-        val bytes = if (restoreTest) "globalThis.__SHIGGY_RESTORE_TEST__=true;\\\\n".toByteArray() + bundle else bundle""".replace("\\\\n","\\n"))
-s = change(s, '        private const val TARGET_PATH = "assets/Shiggy.bundle"',
-'        private const val RESTORE_TEST_BUNDLE = "local/shiggycord-restore-test.min.js"\n        private const val TARGET_PATH = "assets/Shiggy.bundle"')
-p.write_text(s, encoding="utf-8")
+exec(compile((src / "extend-overlay.py").read_text(encoding="utf-8"), "extend-overlay.py", "exec"))

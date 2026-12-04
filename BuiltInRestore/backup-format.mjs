@@ -1,3 +1,6 @@
+import { apexId, cloudId, builtInIdFor } from "./plugin-migration.mjs";
+export { apexId, cloudId };
+
 const maxBackupChars = 2_000_000;
 const maxDecodedBytes = 4_000_000;
 
@@ -7,8 +10,6 @@ export class BackupFormatError extends Error {
     this.code = code;
   }
 }
-export const apexId = "https://apexteampl.github.io/Apex-Plugins/MoreAlts/";
-export const cloudId = "https://raw.githubusercontent.com/2222222222222222090904/ShiggyCordPlugins/main/CloudSync/";
 
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const isId = value => typeof value === "string" && /^\d{17,22}$/.test(value);
@@ -124,7 +125,7 @@ export function decodeBackup(input, fromBase64, decompress) {
 }
 
 export function getApexBackup(plugins) {
-  const entry = Object.entries(plugins).find(([id]) => id.replace(/\/$/, "").toLowerCase() === apexId.slice(0, -1).toLowerCase())?.[1];
+  const entry = Object.entries(plugins).find(([id]) => builtInIdFor(id) === apexId)?.[1];
   if (!entry) return null;
   let value;
   try {
@@ -143,7 +144,5 @@ export function getApexBackup(plugins) {
 }
 
 export function excludeBuiltIns(plugins) {
-  const normalize = value => value.replace(/\/$/, "").toLowerCase();
-  const ids = [normalize(apexId), normalize(cloudId)];
-  return Object.fromEntries(Object.entries(plugins).filter(([id]) => !ids.includes(normalize(id))));
+  return Object.fromEntries(Object.entries(plugins).filter(([id]) => !builtInIdFor(id)));
 }
