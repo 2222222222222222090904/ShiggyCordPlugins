@@ -4,7 +4,6 @@ import { VdPluginManager, type VendettaPlugin } from "@core/vendetta/plugins";
 import { awaitStorage, createMMKVBackend } from "@core/vendetta/storage";
 import { after } from "@lib/api/patcher";
 import { settings } from "@lib/api/settings";
-import { registerSection } from "@ui/settings";
 import { findByFilePath, findByProps } from "@metro/wrappers";
 import { apexId, BackupFormatError, cloudId, decodeBackup, excludeBuiltIns, getApexBackup } from "./backup-format.mjs";
 import { decompress, fromBase64 } from "./brotli.generated.mjs";
@@ -195,17 +194,6 @@ function addWelcomeButton(tree: unknown, depth = 0): { tree: unknown; added: boo
 }
 
 export function initBuiltInRestore() {
-  const untap = registerSection({
-    name: "ShiggyCord Backup",
-    items: pinned.map(plugin => ({
-      key: plugin.id === apexId ? "SHIGGY_BUILTIN_APEX" : "SHIGGY_BUILTIN_CLOUD",
-      title: () => plugin.id === apexId ? "Account Switcher" : "Cloud Sync",
-      render: async () => {
-        if (await prepareBuiltIns() && VdPluginManager.isBuiltIn(plugin.id)) await VdPluginManager.startPlugin(plugin.id);
-        return { default: VdPluginManager.getSettings(plugin.id) ?? (() => <Text>Feature unavailable</Text>) };
-      },
-    })),
-  });
   let unpatch: (() => boolean) | undefined;
   let shown = false;
   try {
@@ -231,7 +219,7 @@ export function initBuiltInRestore() {
   } catch {
     console.log("[ShiggyRestore] Welcome patch unavailable");
   }
-  return () => { unpatch?.(); untap(); };
+  return unpatch;
 }
 
 export async function startBuiltInRestore() {
