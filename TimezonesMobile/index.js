@@ -222,12 +222,11 @@
                 h(RN.Text, { style: { color, fontSize: 16 } }, label));
         }
 
-        return h(ui.components.Alert, {
-            title: "Set timezone",
-            confirmText: "Cancel",
-            onConfirm: closeEditor,
-            onCancel: closeEditor,
-        }, h(RN.View, { style: { alignSelf: "stretch", paddingHorizontal: 16 } },
+        // The custom alert host already supplies Discord's dialog and keyboard-aware wrapper.
+        return h(RN.View, {
+            style: { alignSelf: "stretch", width: "100%", maxWidth: 440, padding: 16, borderRadius: 16, backgroundColor },
+        },
+            h(RN.Text, { accessibilityRole: "header", style: { color, fontSize: 20, fontWeight: "600", marginBottom: 12 } }, "Set timezone"),
             h(RN.TextInput, {
                 accessibilityLabel: "City or timezone",
                 value: query, onChangeText: setQuery, autoCapitalize: "none", autoCorrect: false,
@@ -245,7 +244,9 @@
                 style: { flexGrow: 0, height: 236 },
                 ListEmptyComponent: formatter ? null : h(RN.Text, { style: { color, paddingVertical: 12 } }, "No matching timezone."),
             }),
-            plugin.storage[userId] && button("Clear timezone", () => save(null))));
+            h(RN.View, { style: { flexDirection: "row", justifyContent: "space-between" } },
+                plugin.storage[userId] && button("Clear timezone", () => save(null)),
+                button("Cancel", closeEditor)));
     }
 
     function closeEditor() {
