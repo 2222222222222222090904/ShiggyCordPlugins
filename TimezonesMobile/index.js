@@ -1,10 +1,12 @@
 (function (vendetta) {
     "use strict";
 
-    const { metro, patcher, plugin, utils } = vendetta;
+    const { metro, patcher, plugin, ui, utils } = vendetta;
     const { React, ReactNative: RN } = metro.common;
     const h = React.createElement;
-    const modulePath = "modules/user_profile/native/UserProfileOverflowMenu.tsx";
+    const overflowPath = "modules/user_profile/native/UserProfileOverflowMenu.tsx";
+    const bannerPath = "modules/user_profile/native/UserProfileBanner.tsx";
+    const messagePath = "modules/messages/native/renderer/createMessageContent.tsx";
     // IANA identifiers for Android runtimes without Intl.supportedValuesOf.
     const fallbackZones = (
         "Africa/Abidjan Africa/Accra Africa/Addis_Ababa Africa/Algiers Africa/Asmera Africa/Bamako Africa/Bangui " +
@@ -74,8 +76,14 @@
         "Pacific/Port_Moresby Pacific/Rarotonga Pacific/Saipan Pacific/Tahiti Pacific/Tarawa Pacific/Tongatapu " +
         "Pacific/Truk Pacific/Wake Pacific/Wallis UTC"
     ).split(" ");
-    let unpatch;
+    const unpatches = [];
+    const listeners = new Set();
+    const clockFormatters = new Map();
+    const offsetFormatters = new Map();
     let choices;
+    let alerts;
+    let editorOpen = false;
+    let pendingEditor;
 
     function getFormatter(zone) {
         try {
@@ -107,14 +115,24 @@
         return "UTC" + (minutes < 0 ? "-" : "+") + hours + ":" + rest;
     }
 
-    function readOffset(zone, timestamp) {
+    function readOffset(zone, timestamp, cache) {
         try {
-            const formatter = new Intl.DateTimeFormat("en-GB", {
+            const formatter = cache?.get(zone) ?? new Intl.DateTimeFormat("en-GB", {
                 timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit",
                 hour: "2-digit", minute: "2-digit", hourCycle: "h23",
             });
-            const parts = Object.fromEntries(formatter.formatToParts(timestamp).map(part => [part.type, part.value]));
-            const wallTime = Date.UTC(parts.year, parts.month - 1, parts.day, Number(parts.hour) % 24, parts.minute);
+            cache?.set(zone, formatter);
+            const parts = formatter.formatToParts?.(timestamp);
+            let fields = parts && Object.fromEntries(parts.map(part => [part.type, part.value]));
+            if (!fields?.year) {
+                // Some Hermes builds expose DateTimeFormat without formatToParts.
+                const numbers = formatter.format(timestamp).match(/\d+/g);
+                if (numbers?.length !== 5) return;
+                const [day, month, year, hour, minute] = numbers;
+                if (year.length !== 4) return;
+                fields = { day, month, year, hour, minute };
+            }
+            const wallTime = Date.UTC(fields.year, fields.month - 1, fields.day, Number(fields.hour) % 24, fields.minute);
             const offset = (wallTime - timestamp) / 60000;
             return Number.isFinite(offset) ? offset : undefined;
         } catch {
@@ -123,24 +141,45 @@
     }
 
     function offsetQuery(text) {
-        const cleaned = text.replace(/^(?:utc|gmt|gst)\s*/i, "").trim();
-        const match = /^([+-])(\d{1,2})(?::?(\d{2}))?$/.exec(cleaned);
+        const cleaned = text.trim().replace(/^(?:utc|gmt|gst)\s*/i, "")
+            .replace(/[−–—]/g, "-").replace(/\s/g, "");
+        const match = /^([+-])(\d{0,2})(?::?(\d{0,2}))?$/.exec(cleaned);
         if (!match) return undefined;
-        const hours = Number(match[2]);
-        const minutes = Number(match[3] || "0");
-        if (hours > 14 || minutes > 59 || (hours === 14 && minutes !== 0)) return undefined;
-        return (hours * 60 + minutes) * (match[1] === "-" ? -1 : 1);
+        const [, sign, hours, minutes] = match;
+        return offset => {
+            if (offset === undefined || (sign === "-" ? offset >= 0 : offset < 0)) return false;
+            if (!hours) return true;
+            const total = Math.abs(offset);
+            const rest = String(total % 60).padStart(2, "0");
+            return Math.floor(total / 60) === Number(hours) && rest.startsWith(minutes ?? "");
+        };
     }
 
-    function TimezoneEditor({ initialZone, visible, onSave, onClose }) {
+    function clockLabel(zone, stamp) {
+        if (!clockFormatters.has(zone)) clockFormatters.set(zone, getFormatter(zone));
+        const formatter = clockFormatters.get(zone);
+        if (!formatter) return;
+        const minuteStamp = Math.floor(stamp / 60000) * 60000;
+        const offset = readOffset(zone, minuteStamp, offsetFormatters);
+        const shortOffset = offset === undefined ? zone : formatOffset(offset)
+            .replace(/^UTC([+-])0?/, "GMT$1").replace(/:00$/, "");
+        return formatter.format(stamp) + " " + shortOffset;
+    }
+
+    function notify(message) {
+        ui.toasts.showToast(message);
+    }
+
+    function TimezoneEditor({ userId }) {
         const [query, setQuery] = React.useState("");
+        React.useEffect(() => () => { editorOpen = false; }, []);
         const [reference] = React.useState(() => Math.floor(Date.now() / 60000) * 60000);
         const [offsets] = React.useState(() => new Map());
         const light = RN.useColorScheme() === "light";
         const color = light ? "#17171b" : "#f2f3f5";
         const backgroundColor = light ? "#fff" : "#242429";
         const input = query.trim();
-        const formatter = input ? getFormatter(input) : undefined;
+        const formatter = input.includes("/") || input.toUpperCase() === "UTC" ? getFormatter(input) : undefined;
         const normalized = input.toLowerCase().replace(/ +/g, "_");
         const requestedOffset = offsetQuery(input);
         function getOffset(zone) {
@@ -151,11 +190,22 @@
         const matches = React.useMemo(() => getChoices().filter(zone =>
             requestedOffset === undefined
                 ? zone.toLowerCase().includes(normalized)
-                : getOffset(zone) === requestedOffset
+                : requestedOffset(getOffset(zone))
         ), [normalized, requestedOffset, reference]);
 
         function save(zone) {
-            onSave(zone);
+            if (!editorOpen) return;
+            try {
+                if (zone) plugin.storage[userId] = zone;
+                else delete plugin.storage[userId];
+            } catch (error) {
+                console.warn("[TimezonesMobile] Could not save timezone", error);
+                notify("Could not save timezone.");
+                return;
+            }
+            closeEditor();
+            for (const listener of listeners) listener(userId);
+            notify(zone ? "Timezone set to " + zone.replace(/_/g, " ") : "Timezone cleared");
         }
 
         function renderZone({ item: zone }) {
@@ -172,78 +222,103 @@
                 h(RN.Text, { style: { color, fontSize: 16 } }, label));
         }
 
-        return h(RN.Modal, { visible, transparent: true, onRequestClose: onClose, animationType: "none" },
-            h(RN.KeyboardAvoidingView, {
-                behavior: "height",
-                style: { flex: 1, justifyContent: "center", backgroundColor: "#0009", padding: 20 }
-            },
-            h(RN.View, { style: { backgroundColor, borderRadius: 20, padding: 20, maxHeight: "90%" } },
-                h(RN.Text, { style: { color, fontSize: 20, fontWeight: "600", marginBottom: 12 } }, "Set timezone"),
-                h(RN.TextInput, {
-                    accessibilityLabel: "City or timezone",
-                    value: query, onChangeText: setQuery, autoCapitalize: "none", autoCorrect: false,
-                    placeholder: "City or UTC offset, e.g. +09:00",
-                    placeholderTextColor: light ? "#61636a" : "#b6b8c2",
-                    style: { color, borderColor: light ? "#b9bbc1" : "#737581", borderWidth: 1, borderRadius: 8, padding: 10 },
-                }),
-                formatter && button("Save " + formatter.resolvedOptions().timeZone + " · " + formatter.format(new Date()),
-                    () => save(formatter.resolvedOptions().timeZone)),
-                h(RN.FlatList, {
-                    data: matches,
-                    renderItem: renderZone,
-                    keyExtractor: zone => zone,
-                    keyboardShouldPersistTaps: "always",
-                    style: { flexGrow: 0, maxHeight: 260 },
-                    ListEmptyComponent: formatter ? null : h(RN.Text, { style: { color, paddingVertical: 12 } }, "No matching timezone."),
-                }),
-                initialZone && button("Clear timezone", () => save(null)),
-                button("Cancel", onClose))));
+        return h(ui.components.Alert, {
+            title: "Set timezone",
+            confirmText: "Cancel",
+            onConfirm: closeEditor,
+            onCancel: closeEditor,
+        }, h(RN.View, { style: { alignSelf: "stretch", paddingHorizontal: 16 } },
+            h(RN.TextInput, {
+                accessibilityLabel: "City or timezone",
+                value: query, onChangeText: setQuery, autoCapitalize: "none", autoCorrect: false,
+                placeholder: "City or UTC offset, e.g. +09",
+                placeholderTextColor: light ? "#61636a" : "#b6b8c2",
+                style: { color, backgroundColor, borderColor: light ? "#b9bbc1" : "#737581", borderWidth: 1, borderRadius: 8, padding: 10 },
+            }),
+            formatter && button("Save " + formatter.resolvedOptions().timeZone + " · " + formatter.format(new Date()),
+                () => save(formatter.resolvedOptions().timeZone)),
+            h(RN.FlatList, {
+                data: matches,
+                renderItem: renderZone,
+                keyExtractor: zone => zone,
+                keyboardShouldPersistTaps: "always",
+                style: { flexGrow: 0, height: 236 },
+                ListEmptyComponent: formatter ? null : h(RN.Text, { style: { color, paddingVertical: 12 } }, "No matching timezone."),
+            }),
+            plugin.storage[userId] && button("Clear timezone", () => save(null))));
     }
 
-    function OverflowWithTimezone({ menu, contextMenu, userId, isSelf }) {
-        const [editing, setEditing] = React.useState(false);
-        const [clock, setClock] = React.useState(Date.now);
-        const pendingOpen = React.useRef();
-        const [configuredZone, setConfiguredZone] = React.useState(() => plugin.storage[userId]);
-        const [editorSession, setEditorSession] = React.useState(0);
-        const formatter = (configuredZone || isSelf) && getFormatter(configuredZone);
+    function closeEditor() {
+        editorOpen = false;
+        alerts.close();
+        RN.Keyboard.dismiss();
+    }
 
-        React.useEffect(() => () => clearTimeout(pendingOpen.current), []);
+    function openEditor(userId) {
+        if (editorOpen) return;
+        if (!alerts) {
+            notify("The timezone picker is unavailable on this Discord build.");
+            return;
+        }
+        editorOpen = true;
+        ui.alerts.showCustomAlert(TimezoneEditor, { userId });
+    }
+
+    function ProfileClock({ userId }) {
+        const [stamp, setStamp] = React.useState(Date.now);
+        const [zone, setZone] = React.useState(() => plugin.storage[userId]);
         React.useEffect(() => {
-            if (!configuredZone && !isSelf) return;
-            const timer = setInterval(() => setClock(Date.now()), 1000 * 15);
+            const onChange = id => { if (id === userId) setZone(plugin.storage[userId]); };
+            listeners.add(onChange);
+            return () => listeners.delete(onChange);
+        }, [userId]);
+        React.useEffect(() => {
+            if (!zone) return;
+            const timer = setInterval(() => setStamp(Date.now()), 15000);
             return () => clearInterval(timer);
-        }, [configuredZone, isSelf]);
+        }, [zone]);
+        const text = zone && clockLabel(zone, stamp);
+        if (!text) return null;
+        return h(RN.View, {
+            pointerEvents: "none",
+            style: { position: "absolute", right: 12, bottom: 10, zIndex: 2, backgroundColor: "#17171be6",
+                borderRadius: 13, paddingHorizontal: 9, paddingVertical: 4 },
+        }, h(RN.Text, { accessibilityLabel: "Local time " + text, style: { color: "#fff", fontSize: 12, fontWeight: "600" } }, text));
+    }
 
-        function edit() {
-            clearTimeout(pendingOpen.current);
-            // Allow Discord's context menu to close before opening the editor.
-            pendingOpen.current = setTimeout(() => {
-                setEditorSession(previous => previous + 1);
-                setClock(Date.now());
-                setEditing(true);
-            }, 200);
-        }
+    function profileWithClock(props, banner) {
+        const userId = props?.user?.id;
+        if (typeof userId !== "string" || !React.isValidElement(banner)) return;
+        return React.cloneElement(banner, {},
+            banner.props.children, h(ProfileClock, { key: userId, userId }));
+    }
 
-        function closeEditor() {
-            RN.Keyboard.dismiss();
-            setEditing(false);
-        }
+    function messageWithClock(input, content) {
+        const zone = plugin.storage[input?.message?.author?.id];
+        const timestamp = input?.message?.timestamp;
+        if (!zone || !timestamp || typeof content?.timestamp !== "string" || !content.timestamp) return;
+        const stamp = new Date(timestamp.valueOf()).getTime();
+        if (!Number.isFinite(stamp)) return;
+        const localTime = clockLabel(zone, stamp);
+        if (!localTime) return;
+        return {
+            ...content,
+            timestamp: content.timestamp + " (" + localTime + ")",
+            timestampAccessibilityLabel: (content.timestampAccessibilityLabel || content.timestamp) + ", local time " + localTime,
+        };
+    }
 
-        function saveZone(zone) {
-            if (zone) plugin.storage[userId] = zone;
-            else delete plugin.storage[userId];
-            setConfiguredZone(zone);
-            setClock(Date.now());
-            closeEditor();
-        }
-
-        const items = [[{
-            label: formatter ? "Local time · " + formatter.format(clock) : "Set timezone",
-            subLabel: formatter ? "Change timezone" : undefined,
-            action: edit,
-        }], ...contextMenu.props.items];
-
+    function menuWithEditor(props, menu) {
+        const userId = props?.user?.id;
+        if (typeof userId !== "string") return;
+        const contextMenu = utils.findInReactTree(menu,
+            node => Array.isArray(node?.props?.items) && node.props.items.every(Array.isArray)
+                && typeof node.props.children === "function");
+        if (!contextMenu) return;
+        const items = [[{ label: "Set timezone", action: () => {
+            clearTimeout(pendingEditor);
+            pendingEditor = setTimeout(() => openEditor(userId), 160);
+        } }], ...contextMenu.props.items];
         function replace(node) {
             if (node === contextMenu) return React.cloneElement(node, { items });
             if (Array.isArray(node)) return node.map(replace);
@@ -252,39 +327,39 @@
             const next = replace(children);
             return next === children ? node : React.cloneElement(node, { children: next });
         }
+        return replace(menu);
+    }
 
-        return h(React.Fragment, null,
-            replace(menu),
-            editorSession > 0 && h(TimezoneEditor, {
-                key: editorSession, visible: editing, initialZone: configuredZone, onSave: saveZone, onClose: closeEditor,
-            }));
+    function patchSurface(path, name, callback) {
+        const owner = globalThis.bunny?.metro?.findByFilePath?.(path, false);
+        const key = ["default", name].find(candidate => typeof owner?.[candidate] === "function");
+        if (!key) {
+            console.warn("[TimezonesMobile] " + name + " unavailable");
+            return;
+        }
+        unpatches.push(patcher.after(key, owner, ([props], result) => callback(props, result)));
     }
 
     return {
         onLoad() {
-            if (unpatch) return;
+            if (unpatches.length) return;
             if (!getFormatter("UTC")) {
                 console.warn("[TimezonesMobile] Intl timezone formatting unavailable");
                 return;
             }
-            const owner = globalThis.bunny?.metro?.findByFilePath?.(modulePath, false);
-            const key = ["default", "UserProfileOverflowMenu"].find(name => typeof owner?.[name] === "function");
-            if (!key) {
-                console.warn("[TimezonesMobile] profile overflow component unavailable");
-                return;
-            }
-            unpatch = patcher.after(key, owner, ([props], menu) => {
-                const userId = props?.user?.id;
-                if (typeof userId !== "string") return;
-                const contextMenu = utils.findInReactTree(menu,
-                    node => Array.isArray(node?.props?.items) && node.props.items.every(Array.isArray)
-                        && typeof node.props.children === "function");
-                if (contextMenu) return h(OverflowWithTimezone, { key: userId, menu, contextMenu, userId, isSelf: props.currentUser?.id === userId });
-            });
+            alerts = metro.findByProps("openLazy", "close");
+            patchSurface(overflowPath, "UserProfileOverflowMenu", menuWithEditor);
+            patchSurface(bannerPath, "UserProfileBanner", profileWithClock);
+            patchSurface(messagePath, "createMessageContent", messageWithClock);
         },
         onUnload() {
-            unpatch?.();
-            unpatch = undefined;
+            clearTimeout(pendingEditor);
+            if (editorOpen) closeEditor();
+            while (unpatches.length) unpatches.pop()();
+            listeners.clear();
+            clockFormatters.clear();
+            offsetFormatters.clear();
+            alerts = undefined;
         }
     };
 })(vendetta);
