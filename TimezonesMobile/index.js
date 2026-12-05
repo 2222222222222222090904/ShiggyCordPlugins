@@ -112,7 +112,7 @@
         const total = Math.abs(minutes);
         const hours = String(Math.floor(total / 60)).padStart(2, "0");
         const rest = String(total % 60).padStart(2, "0");
-        return "UTC" + (minutes < 0 ? "-" : "+") + hours + ":" + rest;
+        return "GMT" + (minutes < 0 ? "-" : "+") + hours + ":" + rest;
     }
 
     function readOffset(zone, timestamp, cache) {
@@ -162,7 +162,7 @@
         const minuteStamp = Math.floor(stamp / 60000) * 60000;
         const offset = readOffset(zone, minuteStamp, offsetFormatters);
         const shortOffset = offset === undefined ? zone : formatOffset(offset)
-            .replace(/^UTC([+-])0?/, "GMT$1").replace(/:00$/, "");
+            .replace(/^GMT([+-])0?/, "GMT$1").replace(/:00$/, "");
         return formatter.format(stamp) + " " + shortOffset;
     }
 
@@ -175,6 +175,7 @@
         React.useEffect(() => () => { editorOpen = false; }, []);
         const [reference] = React.useState(() => Math.floor(Date.now() / 60000) * 60000);
         const [offsets] = React.useState(() => new Map());
+        const { width, height } = RN.useWindowDimensions();
         const light = RN.useColorScheme() === "light";
         const color = light ? "#17171b" : "#f2f3f5";
         const backgroundColor = light ? "#fff" : "#242429";
@@ -187,11 +188,13 @@
             return offsets.get(zone);
         }
 
-        const matches = React.useMemo(() => getChoices().filter(zone =>
-            requestedOffset === undefined
+        const matches = React.useMemo(() => {
+            const results = getChoices().filter(zone => requestedOffset === undefined
                 ? zone.toLowerCase().includes(normalized)
-                : requestedOffset(getOffset(zone))
-        ), [normalized, requestedOffset, reference]);
+                : requestedOffset(getOffset(zone)));
+            const exact = formatter?.resolvedOptions().timeZone;
+            return exact && !results.includes(exact) ? [exact, ...results] : results;
+        }, [normalized, requestedOffset, reference]);
 
         function save(zone) {
             if (!editorOpen) return;
@@ -218,33 +221,38 @@
         }
 
         function button(label, onPress, key = label) {
-            return h(RN.Pressable, { key, accessibilityRole: "button", onPress, style: { paddingVertical: 12 } },
-                h(RN.Text, { style: { color, fontSize: 16 } }, label));
+            return h(RN.Pressable, {
+                key, accessibilityRole: "button", accessibilityLabel: label, onPress,
+                style: { height: 44, justifyContent: "center", minWidth: 0 },
+            }, h(RN.Text, { numberOfLines: 1, style: { color, fontSize: 16 } }, label));
         }
 
         // The custom alert host already supplies Discord's dialog and keyboard-aware wrapper.
         return h(RN.View, {
-            style: { alignSelf: "stretch", width: "100%", maxWidth: 440, padding: 16, borderRadius: 16, backgroundColor },
+            style: {
+                alignSelf: "center",
+                width: Math.min(380, width - 48),
+                height: Math.min(392, Math.max(280, height - 112)),
+                padding: 16, borderRadius: 16, backgroundColor,
+            },
         },
-            h(RN.Text, { accessibilityRole: "header", style: { color, fontSize: 20, fontWeight: "600", marginBottom: 12 } }, "Set timezone"),
+            h(RN.Text, { accessibilityRole: "header", numberOfLines: 1, style: { color, fontSize: 20, fontWeight: "600", marginBottom: 12 } }, "Set timezone"),
             h(RN.TextInput, {
                 accessibilityLabel: "City or timezone",
                 value: query, onChangeText: setQuery, autoCapitalize: "none", autoCorrect: false,
-                placeholder: "City or UTC offset, e.g. +09",
+                placeholder: "City or GMT offset, e.g. +09",
                 placeholderTextColor: light ? "#61636a" : "#b6b8c2",
-                style: { color, backgroundColor, borderColor: light ? "#b9bbc1" : "#737581", borderWidth: 1, borderRadius: 8, padding: 10 },
+                style: { color, backgroundColor, borderColor: light ? "#b9bbc1" : "#737581", borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, height: 44 },
             }),
-            formatter && button("Save " + formatter.resolvedOptions().timeZone + " · " + formatter.format(new Date()),
-                () => save(formatter.resolvedOptions().timeZone)),
             h(RN.FlatList, {
                 data: matches,
                 renderItem: renderZone,
                 keyExtractor: zone => zone,
                 keyboardShouldPersistTaps: "always",
-                style: { flexGrow: 0, height: 236 },
-                ListEmptyComponent: formatter ? null : h(RN.Text, { style: { color, paddingVertical: 12 } }, "No matching timezone."),
+                style: { flex: 1, marginTop: 8 },
+                ListEmptyComponent: h(RN.Text, { style: { color, paddingVertical: 12 } }, "No matching timezone."),
             }),
-            h(RN.View, { style: { flexDirection: "row", justifyContent: "space-between" } },
+            h(RN.View, { style: { height: 44, flexDirection: "row", justifyContent: plugin.storage[userId] ? "space-between" : "flex-end" } },
                 plugin.storage[userId] && button("Clear timezone", () => save(null)),
                 button("Cancel", closeEditor)));
     }
