@@ -1,0 +1,15 @@
+{
+  "name": "Personal Message Logger",
+  "description": "Temporarily marks deleted messages and can ignore deletions of your own messages.",
+  "authors": [
+    {
+      "id": "265064055490871297",
+      "name": "redstonekasi"
+    }
+  ],
+  "main": "index.js",
+  "vendetta": {
+    "icon": "ic_audit_log_24px"
+  },
+  "hash": "972b22bbdc489cebfd63a536848a8e3c58355cafdebdc4c3cb6af068894c18f7"
+}
