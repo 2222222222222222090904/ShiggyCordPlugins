@@ -1,0 +1,11 @@
+{
+  "name": "Timezones Mobile",
+  "description": "Set a timezone and see the local time in the Discord profile menu.",
+  "authors": [
+    {
+      "name": "ShiggyCordPlugins"
+    }
+  ],
+  "main": "index.js",
+  "hash": "0bc31045eaaaaa8aee219e857a9d7f4ea6f9eac69670475ccfe59760687fcaca"
+}

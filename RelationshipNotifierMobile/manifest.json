@@ -1,0 +1,11 @@
+{
+  "name": "Relationship Notifier Mobile",
+  "description": "Shows a toast and keeps a local history when you lose a friend or server while Discord is running.",
+  "authors": [
+    {
+      "name": "ShiggyCordPlugins"
+    }
+  ],
+  "main": "index.js",
+  "hash": "e235011f52b3f4e58fbdbde6d56afb178d6b690ffedc21c38ca1d0cff3f4231c"
+}
