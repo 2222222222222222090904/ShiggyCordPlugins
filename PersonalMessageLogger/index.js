@@ -18,6 +18,31 @@
         });
     }
 
+    function patchLiveRows() {
+        const module = globalThis.bunny?.metro?.findByFilePath?.(
+            "modules/messages/native/renderer/ChatManager.tsx", false,
+        );
+        const prototype = [module?.default, module?.ChatManager, metro.findByName("ChatManager")]
+            .map(candidate => candidate?.prototype)
+            .find(candidate => typeof candidate?.determineChangeType === "function");
+        if (!prototype) {
+            console.warn("[PersonalMessageLogger] Live deletion row refresh is unavailable");
+            return;
+        }
+
+        // The stock comparison ignores fields that are local to this plugin.
+        unpatches.push(patcher.before("determineChangeType", prototype, function (args) {
+            const [options] = args;
+            const message = options?.message;
+            if (!message?.__vml_deleted || options.forceRender) return;
+            const previous = this._messages?._map?.[message.id];
+            if (!previous || previous.__vml_deleted || options.updateMessageIds?.has(message.id)) return;
+            const updateMessageIds = new Set(options.updateMessageIds);
+            updateMessageIds.add(message.id);
+            return [{ ...options, updateMessageIds }, ...args.slice(1)];
+        }));
+    }
+
     function onLoad() {
         if (active) return;
         channelMessages = metro.findByProps("_channelMessages");
@@ -40,7 +65,7 @@
                 if (event?.type !== "MESSAGE_DELETE" || event.__vml_cleanup) return;
                 const message = findMessage(event.channelId, event.id);
                 const authorId = message?.author?.id;
-                if (!authorId || authorId === "1" || message.state === "SEND_FAILED" || message.__vml_deleted) return;
+                if (!authorId || authorId === "1" || message.state === "SEND_FAILED") return;
                 if (plugin.storage.ignoreOwn !== false) {
                     const currentId = users.getCurrentUser()?.id;
                     if (!currentId || authorId === currentId) return;
@@ -80,6 +105,7 @@
             unpatches.push(patcher.after("default", recordClass, ([props], record) => {
                 if (record && props?.__vml_deleted) record.__vml_deleted = true;
             }));
+            patchLiveRows();
             active = true;
         } catch (error) {
             while (unpatches.length) unpatches.pop()();
