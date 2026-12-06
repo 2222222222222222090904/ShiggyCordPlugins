@@ -22,17 +22,24 @@
         });
     }
 
+    function getOpenChannelId() {
+        // getChannelId() defaults to the selected guild. DMs use the global selection.
+        return typeof selectedChannel?.getCurrentlySelectedChannelId === "function"
+            ? selectedChannel.getCurrentlySelectedChannelId()
+            : selectedChannel?.getChannelId?.();
+    }
+
     function patchOpenChatUpdates() {
         const owner = globalThis.bunny?.metro?.findByFilePath?.(
             "modules/messages/native/hooks/useRowManager.tsx", false,
         );
-        if (typeof owner?.default !== "function" || typeof selectedChannel?.getChannelId !== "function") {
+        if (typeof owner?.default !== "function" || !selectedChannel) {
             console.warn("[PersonalMessageLogger] Open-chat row refresh is unavailable");
             return;
         }
 
         unpatches.push(patcher.after("default", owner, ([props], manager) => {
-            if (props?.channelId !== selectedChannel.getChannelId()) return;
+            if (!props?.channelId || props.channelId !== getOpenChannelId()) return;
             if (!props.isMessagesReady || !props.chatRef || typeof manager?.updateRows !== "function") {
                 visibleRows = undefined;
                 return;
@@ -56,7 +63,7 @@
             setTimeout(() => {
                 const view = visibleRows;
                 if (!active || generation !== requestedGeneration || view?.channelId !== channelId
-                    || !view.chatRef.current || selectedChannel.getChannelId() !== channelId
+                    || !view.chatRef.current || getOpenChannelId() !== channelId
                     || !findMessage(channelId, id)?.__vml_deleted) return;
                 refreshingMessage = { channelId, id };
                 try {
