@@ -7,6 +7,10 @@
     const unpatches = [];
     let active = false;
     let channelMessages;
+    let selectedChannel;
+    let visibleRows;
+    let refreshingMessage;
+    let generation = 0;
 
     function findMessage(channelId, messageId) {
         return channelMessages.get(channelId)?.get(messageId);
@@ -16,6 +20,54 @@
         FluxDispatcher.dispatch({
             type: "MESSAGE_DELETE", id: message.id, channelId, __vml_cleanup: true,
         });
+    }
+
+    function patchOpenChatUpdates() {
+        const owner = globalThis.bunny?.metro?.findByFilePath?.(
+            "modules/messages/native/hooks/useRowManager.tsx", false,
+        );
+        if (typeof owner?.default !== "function" || typeof selectedChannel?.getChannelId !== "function") {
+            console.warn("[PersonalMessageLogger] Open-chat row refresh is unavailable");
+            return;
+        }
+
+        unpatches.push(patcher.after("default", owner, ([props], manager) => {
+            if (props?.channelId !== selectedChannel.getChannelId()) return;
+            if (!props.isMessagesReady || !props.chatRef || typeof manager?.updateRows !== "function") {
+                visibleRows = undefined;
+                return;
+            }
+            visibleRows = {
+                channelId: props.channelId,
+                chatRef: props.chatRef,
+                updateRows: manager.updateRows,
+            };
+        }));
+
+        unpatches.push(patcher.after("dispatch", FluxDispatcher, ([event]) => {
+            const message = event?.message;
+            if (event?.type !== "MESSAGE_UPDATE" || !message?.__vml_deleted) return;
+            const channelId = message.channel_id;
+            const id = message.id;
+            if (!id || !channelId || visibleRows?.channelId !== channelId) return;
+            const requestedGeneration = generation;
+
+            // Run after Flux has updated the cache. The renderer queues the native row update.
+            setTimeout(() => {
+                const view = visibleRows;
+                if (!active || generation !== requestedGeneration || view?.channelId !== channelId
+                    || !view.chatRef.current || selectedChannel.getChannelId() !== channelId
+                    || !findMessage(channelId, id)?.__vml_deleted) return;
+                refreshingMessage = { channelId, id };
+                try {
+                    view.updateRows({ updateMessageIds: new Set([id]) });
+                } catch (error) {
+                    console.warn("[PersonalMessageLogger] Could not refresh the open chat row", error);
+                } finally {
+                    refreshingMessage = undefined;
+                }
+            }, 0);
+        }));
     }
 
     function patchLiveRows() {
@@ -50,6 +102,7 @@
         const recordClass = metro.findByName("MessageRecord", false);
         const RowManager = metro.findByName("RowManager");
         const users = metro.findByStoreName("UserStore");
+        selectedChannel = metro.findByStoreName("SelectedChannelStore");
         if (typeof channelMessages?.get !== "function" ||
             typeof records?.updateMessageRecord !== "function" ||
             typeof recordClass?.default !== "function" ||
@@ -87,7 +140,12 @@
                 return [{ type: "MESSAGE_UPDATE", message: { ...message.toJS(), __vml_deleted: true } }];
             }));
             unpatches.push(patcher.after("generate", RowManager.prototype, ([data], row) => {
-                if (data?.rowType !== 1 || !data.message?.__vml_deleted || !row?.message) return;
+                if (data?.rowType !== 1 || !row?.message) return;
+                const record = data.message;
+                // A mounted chat may still hold the previous snapshot until React commits.
+                const targeted = refreshingMessage && record?.id === refreshingMessage.id
+                    && (record.channel_id ?? record.channelId) === refreshingMessage.channelId;
+                if (!record?.__vml_deleted && !targeted) return;
                 row.message.edited = "deleted";
                 row.backgroundHighlight ??= {};
                 row.backgroundHighlight.backgroundColor = RN.processColor("#da373c22");
@@ -106,6 +164,7 @@
                 if (record && props?.__vml_deleted) record.__vml_deleted = true;
             }));
             patchLiveRows();
+            patchOpenChatUpdates();
             active = true;
         } catch (error) {
             while (unpatches.length) unpatches.pop()();
@@ -115,6 +174,9 @@
 
     function onUnload() {
         active = false;
+        generation++;
+        visibleRows = undefined;
+        refreshingMessage = undefined;
         while (unpatches.length) unpatches.pop()();
         for (const [channelId, channel] of Object.entries(channelMessages?._channelMessages ?? {})) {
             for (const message of [...(channel?._array ?? [])]) {
