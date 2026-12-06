@@ -1,5 +1,5 @@
 {
-  "name": "Relationship Notifier Mobile",
+  "name": "Relationship Notifier",
   "description": "Shows a toast and keeps a local history when you lose a friend or server while Discord is running.",
   "authors": [
     {
