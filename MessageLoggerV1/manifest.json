@@ -1,6 +1,6 @@
 {
   "name": "Message Logger v1",
-  "description": "Temporarily marks deleted messages and can ignore deletions of your own messages.",
+  "description": "Temporarily marks deleted messages, with an inline Dismiss button and optional self-message exclusion.",
   "authors": [
     {
       "id": "265064055490871297",
@@ -11,5 +11,5 @@
   "vendetta": {
     "icon": "ic_audit_log_24px"
   },
-  "hash": "90da74851ad441d882f851159d92cc13d39530fbec6596c3a3a5977c3e80ec6d"
+  "hash": "4439f31175f669a509d7537e16b021ca9c7756babfbabbdc692b6d765c8e0647"
 }

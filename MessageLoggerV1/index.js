@@ -10,15 +10,76 @@
     let channelMessages;
     const views = new Map();
     const pending = new Map();
+    const dismissChannels = new Map();
+    const dismissed = new Set();
+    const dismissAction = "shiggy_message_logger_dismiss";
 
     function findMessage(channelId, messageId) {
         return channelMessages.get(channelId)?.get(messageId);
     }
 
     function cleanupDeletion(message, channelId) {
-        FluxDispatcher.dispatch({
+        return FluxDispatcher.dispatch({
             type: "MESSAGE_DELETE", id: message.id, channelId, __vml_cleanup: true,
         });
+    }
+
+    async function dismissRetainedMessage(channelId, id) {
+        if (!active || !channelId || !id) return;
+        const record = findMessage(channelId, id);
+        if (!record?.__vml_deleted) return;
+        pending.delete(id);
+        dismissed.add(id);
+        if (dismissed.size > 512) dismissed.delete(dismissed.values().next().value);
+        try {
+            await cleanupDeletion(record, channelId);
+        } catch {
+            dismissed.delete(id);
+            RN.Alert?.alert("Couldn’t dismiss message", "Try again from the message.");
+        }
+    }
+
+    function bindDismissHandler(tree, channelId, accountId, users, depth = 0) {
+        if (depth > 20) return tree;
+        if (Array.isArray(tree)) {
+            const next = tree.map(child => bindDismissHandler(child, channelId, accountId, users, depth + 1));
+            return next.some((child, i) => child !== tree[i]) ? next : tree;
+        }
+        if (!React.isValidElement(tree)) return tree;
+        const props = tree.props;
+        if (typeof props.onTapCtaButton === "function") {
+            const original = props.onTapCtaButton;
+            dismissChannels.set(channelId, accountId);
+            if (dismissChannels.size > 12) dismissChannels.delete(dismissChannels.keys().next().value);
+            return React.cloneElement(tree, {
+                onTapCtaButton(event, ...args) {
+                    const data = event?.nativeEvent ?? event;
+                    if (data?.callback !== dismissAction) return original.call(this, event, ...args);
+                    if (data.channelId === channelId && users.getCurrentUser()?.id === accountId) {
+                        void dismissRetainedMessage(channelId, data.messageId);
+                    }
+                },
+            });
+        }
+        const children = bindDismissHandler(props.children, channelId, accountId, users, depth + 1);
+        return children === props.children ? tree : React.cloneElement(tree, {}, children);
+    }
+
+    function patchDismissAction(users) {
+        const owner = globalThis.bunny?.metro?.findByFilePath?.(
+            "modules/messages/native/MessagesRenderer.tsx", false,
+        ) ?? metro.findByName("MessagesRenderer", false);
+        const component = owner?.default ?? owner?.MessagesRenderer;
+        const target = typeof component?.type === "function" ? component : owner;
+        const key = target === component ? "type" : typeof owner?.default === "function" ? "default" : "MessagesRenderer";
+        if (typeof target?.[key] !== "function") return;
+
+        unpatches.push(patcher.after(key, target, ([props], tree) => {
+            const channelId = props?.channelId ?? props?.channel?.id;
+            const accountId = users.getCurrentUser()?.id;
+            if (!channelId || !accountId) return;
+            return bindDismissHandler(tree, channelId, accountId, users);
+        }));
     }
 
     function pendingRow(record) {
@@ -129,7 +190,7 @@
                 const message = event.message;
                 const channelId = message.channel_id ?? message.channelId;
                 const id = message.id;
-                if (id && channelId && ignoreAuthor(findMessage(channelId, id) ?? message)) {
+                if (id && channelId && (dismissed.has(id) || ignoreAuthor(findMessage(channelId, id) ?? message))) {
                     return original.call(this, { type: "MESSAGE_DELETE", channelId, id, __vml_cleanup: true }, ...rest);
                 }
                 // Another before-hook may already have converted the deletion.
@@ -142,7 +203,7 @@
                 return result;
             }));
             unpatches.push(patcher.before("dispatch", FluxDispatcher, ([event]) => {
-                if (event?.type !== "MESSAGE_DELETE" || event.__vml_cleanup) return;
+                if (event?.type !== "MESSAGE_DELETE" || event.__vml_cleanup || dismissed.has(event.id)) return;
                 const message = findMessage(event.channelId, event.id);
                 const authorId = message?.author?.id;
                 if (!authorId || authorId === "1" || message.state === "SEND_FAILED") return;
@@ -176,6 +237,17 @@
                     pending.delete(record.id);
                 }
                 row.message.edited = "deleted";
+                const channelId = record?.channel_id ?? record?.channelId;
+                if (record?.__vml_deleted && dismissChannels.has(channelId)
+                    && dismissChannels.get(channelId) === users.getCurrentUser()?.id
+                    && !row.message.ctaButton && !row.message.secondaryCtaButton) {
+                    row.message.ctaButton = {
+                        text: "Dismiss",
+                        textColor: RN.processColor("#ffffff"),
+                        backgroundColor: RN.processColor("#4e5058"),
+                        callback: dismissAction,
+                    };
+                }
                 row.backgroundHighlight ??= {};
                 row.backgroundHighlight.backgroundColor = RN.processColor("#da373c22");
                 row.backgroundHighlight.gutterColor = RN.processColor("#da373cff");
@@ -208,6 +280,11 @@
             }));
             patchLiveRows();
             patchOpenChatUpdates();
+            try {
+                patchDismissAction(users);
+            } catch {
+                console.warn("[PersonalMessageLogger] Inline Dismiss button unavailable");
+            }
             active = true;
         } catch (error) {
             while (unpatches.length) unpatches.pop()();
@@ -219,6 +296,8 @@
         active = false;
         views.clear();
         pending.clear();
+        dismissed.clear();
+        dismissChannels.clear();
         while (unpatches.length) unpatches.pop()();
         for (const [channelId, channel] of Object.entries(channelMessages?._channelMessages ?? {})) {
             for (const message of [...(channel?._array ?? [])]) {
