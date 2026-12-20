@@ -13,6 +13,7 @@
     const dismissChannels = new Map();
     const dismissed = new Set();
     const dismissAction = "shiggy_message_logger_dismiss";
+    let createDismissFooter;
 
     function findMessage(channelId, messageId) {
         return channelMessages.get(channelId)?.get(messageId);
@@ -39,6 +40,31 @@
         }
     }
 
+    function replaceFooterAction(node, channelId, id, replaced) {
+        if (Array.isArray(node)) return node.map(part => replaceFooterAction(part, channelId, id, replaced));
+        if (!node || typeof node !== "object") return node;
+        if (node.action === "bindDismissMessage") {
+            replaced.found = true;
+            return { action: dismissAction, channelId, messageId: id };
+        }
+        return Object.fromEntries(Object.entries(node).map(([key, part]) =>
+            [key, replaceFooterAction(part, channelId, id, replaced)]));
+    }
+
+    function retainedMessageFooter(channelId, id) {
+        try {
+            // Use Discord's localized footer formatter on an isolated display-only object.
+            // This leaves the real message flags and existing Discord footers unchanged.
+            const footer = createDismissFooter?.({ id, channel_id: channelId, hasFlag: () => true });
+            if (!footer?.content) return;
+            const replaced = { found: false };
+            const content = replaceFooterAction(footer.content, channelId, id, replaced);
+            return replaced.found ? { ...footer, content } : undefined;
+        } catch {
+            return undefined;
+        }
+    }
+
     function bindDismissHandler(tree, channelId, accountId, users, depth = 0) {
         if (depth > 20) return tree;
         if (Array.isArray(tree)) {
@@ -47,14 +73,14 @@
         }
         if (!React.isValidElement(tree)) return tree;
         const props = tree.props;
-        if (typeof props.onTapCtaButton === "function") {
-            const original = props.onTapCtaButton;
+        if (typeof props.onTapLink === "function") {
+            const original = props.onTapLink;
             dismissChannels.set(channelId, accountId);
             if (dismissChannels.size > 12) dismissChannels.delete(dismissChannels.keys().next().value);
             return React.cloneElement(tree, {
-                onTapCtaButton(event, ...args) {
-                    const data = event?.nativeEvent ?? event;
-                    if (data?.callback !== dismissAction) return original.call(this, event, ...args);
+                onTapLink(event, ...args) {
+                    const data = event?.nativeEvent?.data ?? event?.data;
+                    if (data?.action !== dismissAction) return original.call(this, event, ...args);
                     if (data.channelId === channelId && users.getCurrentUser()?.id === accountId) {
                         void dismissRetainedMessage(channelId, data.messageId);
                     }
@@ -66,6 +92,13 @@
     }
 
     function patchDismissAction(users) {
+        const footer = globalThis.bunny?.metro?.findByFilePath?.(
+            "modules/messages/native/renderer/row_data/EphemeralIndication.tsx", false,
+        ) ?? metro.findByProps("createEphemeralIndication");
+        const format = footer?.createEphemeralIndication ?? footer?.default;
+        if (typeof format !== "function") return;
+        createDismissFooter = format.bind(footer);
+
         const owner = globalThis.bunny?.metro?.findByFilePath?.(
             "modules/messages/native/MessagesRenderer.tsx", false,
         ) ?? metro.findByName("MessagesRenderer", false);
@@ -240,13 +273,9 @@
                 const channelId = record?.channel_id ?? record?.channelId;
                 if (record?.__vml_deleted && dismissChannels.has(channelId)
                     && dismissChannels.get(channelId) === users.getCurrentUser()?.id
-                    && !row.message.ctaButton && !row.message.secondaryCtaButton) {
-                    row.message.ctaButton = {
-                        text: "Dismiss",
-                        textColor: RN.processColor("#ffffff"),
-                        backgroundColor: RN.processColor("#4e5058"),
-                        callback: dismissAction,
-                    };
+                    && !row.message.ephemeralIndication) {
+                    const footer = retainedMessageFooter(channelId, record.id);
+                    if (footer) row.message.ephemeralIndication = footer;
                 }
                 row.backgroundHighlight ??= {};
                 row.backgroundHighlight.backgroundColor = RN.processColor("#da373c22");
@@ -298,6 +327,7 @@
         pending.clear();
         dismissed.clear();
         dismissChannels.clear();
+        createDismissFooter = undefined;
         while (unpatches.length) unpatches.pop()();
         for (const [channelId, channel] of Object.entries(channelMessages?._channelMessages ?? {})) {
             for (const message of [...(channel?._array ?? [])]) {
