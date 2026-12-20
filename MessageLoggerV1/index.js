@@ -5,12 +5,11 @@
     const { FluxDispatcher, React, ReactNative: RN } = metro.common;
     const h = React.createElement;
     const unpatches = [];
+    const cachedMentions = Symbol("MessageLogger.cachedMentions");
     let active = false;
     let channelMessages;
-    let selectedChannel;
-    let visibleRows;
-    let refreshingMessage;
-    let generation = 0;
+    const views = new Map();
+    const pending = new Map();
 
     function findMessage(channelId, messageId) {
         return channelMessages.get(channelId)?.get(messageId);
@@ -22,58 +21,52 @@
         });
     }
 
-    function getOpenChannelId() {
-        // getChannelId() defaults to the selected guild. DMs use the global selection.
-        return typeof selectedChannel?.getCurrentlySelectedChannelId === "function"
-            ? selectedChannel.getCurrentlySelectedChannelId()
-            : selectedChannel?.getChannelId?.();
+    function pendingRow(record) {
+        const item = pending.get(record?.id);
+        return item && item.channelId === (record.channel_id ?? record.channelId);
+    }
+
+    function requestRow(channelId, id) {
+        if (!channelId || !id || pending.get(id)?.channelId === channelId) return;
+        const item = { channelId };
+        pending.set(id, item);
+        // Keep the marker through asynchronous row generation, but never retain a message.
+        setTimeout(() => {
+            if (pending.get(id) === item) pending.delete(id);
+        }, 1500);
+        setTimeout(() => {
+            if (!active || pending.get(id) !== item) return;
+            const view = views.get(channelId);
+            if (!view?.chatRef.current) return;
+            if (!findMessage(channelId, id)?.__vml_deleted) return;
+            try {
+                view.updateRows({ updateMessageIds: new Set([id]) });
+            } catch {
+                console.warn("[PersonalMessageLogger] Open chat refresh failed");
+            }
+        }, 0);
     }
 
     function patchOpenChatUpdates() {
         const owner = globalThis.bunny?.metro?.findByFilePath?.(
             "modules/messages/native/hooks/useRowManager.tsx", false,
-        );
-        if (typeof owner?.default !== "function" || !selectedChannel) {
-            console.warn("[PersonalMessageLogger] Open-chat row refresh is unavailable");
-            return;
-        }
-
-        unpatches.push(patcher.after("default", owner, ([props], manager) => {
-            if (!props?.channelId || props.channelId !== getOpenChannelId()) return;
-            if (!props.isMessagesReady || !props.chatRef || typeof manager?.updateRows !== "function") {
-                visibleRows = undefined;
+        ) ?? metro.findByName("useRowManager", false);
+        const key = ["default", "useRowManager"].find(k => typeof owner?.[k] === "function");
+        if (!key) return;
+        unpatches.push(patcher.after(key, owner, ([props], manager) => {
+            const channelId = props?.channelId ?? props?.channel?.id;
+            if (!channelId || !props.chatRef) return;
+            for (const [id, view] of views) {
+                if (id !== channelId && view.chatRef === props.chatRef) views.delete(id);
+            }
+            const previous = views.get(channelId);
+            if (!props.isMessagesReady || typeof manager?.updateRows !== "function") {
+                if (previous?.chatRef === props.chatRef) views.delete(channelId);
                 return;
             }
-            visibleRows = {
-                channelId: props.channelId,
-                chatRef: props.chatRef,
-                updateRows: manager.updateRows,
-            };
-        }));
-
-        unpatches.push(patcher.after("dispatch", FluxDispatcher, ([event]) => {
-            const message = event?.message;
-            if (event?.type !== "MESSAGE_UPDATE" || !message?.__vml_deleted) return;
-            const channelId = message.channel_id;
-            const id = message.id;
-            if (!id || !channelId || visibleRows?.channelId !== channelId) return;
-            const requestedGeneration = generation;
-
-            // Run after Flux has updated the cache. The renderer queues the native row update.
-            setTimeout(() => {
-                const view = visibleRows;
-                if (!active || generation !== requestedGeneration || view?.channelId !== channelId
-                    || !view.chatRef.current || getOpenChannelId() !== channelId
-                    || !findMessage(channelId, id)?.__vml_deleted) return;
-                refreshingMessage = { channelId, id };
-                try {
-                    view.updateRows({ updateMessageIds: new Set([id]) });
-                } catch (error) {
-                    console.warn("[PersonalMessageLogger] Could not refresh the open chat row", error);
-                } finally {
-                    refreshingMessage = undefined;
-                }
-            }, 0);
+            views.delete(channelId);
+            views.set(channelId, { chatRef: props.chatRef, updateRows: manager.updateRows });
+            if (views.size > 3) views.delete(views.keys().next().value);
         }));
     }
 
@@ -93,9 +86,9 @@
         unpatches.push(patcher.before("determineChangeType", prototype, function (args) {
             const [options] = args;
             const message = options?.message;
-            if (!message?.__vml_deleted || options.forceRender) return;
+            if (!message || options.forceRender || (!message.__vml_deleted && !pendingRow(message))) return;
             const previous = this._messages?._map?.[message.id];
-            if (!previous || previous.__vml_deleted || options.updateMessageIds?.has(message.id)) return;
+            if ((!pendingRow(message) && (!previous || previous.__vml_deleted)) || options.updateMessageIds?.has(message.id)) return;
             const updateMessageIds = new Set(options.updateMessageIds);
             updateMessageIds.add(message.id);
             return [{ ...options, updateMessageIds }, ...args.slice(1)];
@@ -109,7 +102,7 @@
         const recordClass = metro.findByName("MessageRecord", false);
         const RowManager = metro.findByName("RowManager");
         const users = metro.findByStoreName("UserStore");
-        selectedChannel = metro.findByStoreName("SelectedChannelStore");
+
         if (typeof channelMessages?.get !== "function" ||
             typeof records?.updateMessageRecord !== "function" ||
             typeof recordClass?.default !== "function" ||
@@ -120,16 +113,40 @@
             return;
         }
 
+        function ignoreAuthor(message) {
+            if (plugin.storage.ignoreOwn === false) return false;
+            const current = users.getCurrentUser()?.id;
+            const author = message?.author?.id ?? message?.authorId ?? message?.author_id;
+            return !current || !author || String(current) === String(author);
+        }
+
         try {
+            // Runs after all before-hooks, including a second logger's delete rewrite.
+            unpatches.push(patcher.instead("dispatch", FluxDispatcher, function (args, original) {
+                const [event, ...rest] = args;
+                if (event?.type !== "MESSAGE_UPDATE" || !event.message?.__vml_deleted)
+                    return original.apply(this, args);
+                const message = event.message;
+                const channelId = message.channel_id ?? message.channelId;
+                const id = message.id;
+                if (id && channelId && ignoreAuthor(findMessage(channelId, id) ?? message)) {
+                    return original.call(this, { type: "MESSAGE_DELETE", channelId, id, __vml_cleanup: true }, ...rest);
+                }
+                // Another before-hook may already have converted the deletion.
+                if (id && channelId && !(cachedMentions in message)) {
+                    const { mentions, ...fields } = message;
+                    args = [{ ...event, message: { ...fields, [cachedMentions]: mentions } }, ...rest];
+                }
+                const result = original.apply(this, args);
+                if (id && channelId) requestRow(channelId, id);
+                return result;
+            }));
             unpatches.push(patcher.before("dispatch", FluxDispatcher, ([event]) => {
                 if (event?.type !== "MESSAGE_DELETE" || event.__vml_cleanup) return;
                 const message = findMessage(event.channelId, event.id);
                 const authorId = message?.author?.id;
                 if (!authorId || authorId === "1" || message.state === "SEND_FAILED") return;
-                if (plugin.storage.ignoreOwn !== false) {
-                    const currentId = users.getCurrentUser()?.id;
-                    if (!currentId || authorId === currentId) return;
-                }
+                if (ignoreAuthor(message)) return;
                 if (typeof message.toJS !== "function") return;
 
                 if (plugin.storage.nopk) {
@@ -144,15 +161,20 @@
                         .catch(() => {});
                 }
 
-                return [{ type: "MESSAGE_UPDATE", message: { ...message.toJS(), __vml_deleted: true } }];
+                // Cached mentions are IDs, but UserStore reads dispatched mentions as user objects.
+                const { mentions, ...update } = message.toJS();
+                return [{ type: "MESSAGE_UPDATE", message: {
+                    ...update, __vml_deleted: true, [cachedMentions]: mentions,
+                } }];
             }));
             unpatches.push(patcher.after("generate", RowManager.prototype, ([data], row) => {
                 if (data?.rowType !== 1 || !row?.message) return;
                 const record = data.message;
-                // A mounted chat may still hold the previous snapshot until React commits.
-                const targeted = refreshingMessage && record?.id === refreshingMessage.id
-                    && (record.channel_id ?? record.channelId) === refreshingMessage.channelId;
-                if (!record?.__vml_deleted && !targeted) return;
+                const targeted = pendingRow(record);
+                if ((!record?.__vml_deleted && !targeted) || ignoreAuthor(record)) return;
+                if (targeted) {
+                    pending.delete(record.id);
+                }
                 row.message.edited = "deleted";
                 row.backgroundHighlight ??= {};
                 row.backgroundHighlight.backgroundColor = RN.processColor("#da373c22");
@@ -160,15 +182,29 @@
             }));
             unpatches.push(patcher.instead("updateMessageRecord", records, function (args, original) {
                 const [oldRecord, newRecord] = args;
-                return newRecord?.__vml_deleted
-                    ? records.createMessageRecord(newRecord, oldRecord?.reactions)
-                    : original.apply(this, args);
+                if (!newRecord?.__vml_deleted) return original.apply(this, args);
+                const mentions = newRecord[cachedMentions] ?? newRecord.mentions ?? oldRecord?.mentions;
+                return records.createMessageRecord({ ...newRecord, [cachedMentions]: mentions }, oldRecord?.reactions);
+            }));
+            unpatches.push(patcher.before("createMessageRecord", records, ([message, ...rest]) => {
+                const saved = message?.[cachedMentions];
+                if (!message?.__vml_deleted || !Array.isArray(saved)) return;
+                // Restore the mentions only for the local builder, which extracts each user's ID.
+                const mentions = saved
+                    .map(mention => typeof mention === "string" ? { id: mention } : mention)
+                    .filter(mention => typeof mention?.id === "string" && mention.id.length > 0);
+                const { [cachedMentions]: _, ...fields } = message;
+                return [{ ...fields, mentions }, ...rest];
             }));
             unpatches.push(patcher.after("createMessageRecord", records, ([message], record) => {
-                if (record && message?.__vml_deleted) record.__vml_deleted = true;
+                if (!record || !message?.__vml_deleted) return;
+                record.__vml_deleted = true;
+                if (!ignoreAuthor(record)) requestRow(record.channel_id ?? record.channelId, record.id);
             }));
             unpatches.push(patcher.after("default", recordClass, ([props], record) => {
-                if (record && props?.__vml_deleted) record.__vml_deleted = true;
+                if (!record || !props?.__vml_deleted) return;
+                record.__vml_deleted = true;
+                if (!ignoreAuthor(record)) requestRow(record.channel_id ?? record.channelId, record.id);
             }));
             patchLiveRows();
             patchOpenChatUpdates();
@@ -181,9 +217,8 @@
 
     function onUnload() {
         active = false;
-        generation++;
-        visibleRows = undefined;
-        refreshingMessage = undefined;
+        views.clear();
+        pending.clear();
         while (unpatches.length) unpatches.pop()();
         for (const [channelId, channel] of Object.entries(channelMessages?._channelMessages ?? {})) {
             for (const message of [...(channel?._array ?? [])]) {
