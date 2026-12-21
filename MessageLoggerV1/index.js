@@ -59,7 +59,11 @@
             if (!footer?.content) return;
             const replaced = { found: false };
             const content = replaceFooterAction(footer.content, channelId, id, replaced);
-            return replaced.found ? { ...footer, content } : undefined;
+            if (!replaced.found) return;
+            if (globalThis.__PYON_LOADER__?.shiggyLocalDismissFooter === true) {
+                return { ...footer, content, helpButtonAccessibilityLabel: "shiggy_logger_no_help_icon" };
+            }
+            return { ...footer, content };
         } catch {
             return undefined;
         }
