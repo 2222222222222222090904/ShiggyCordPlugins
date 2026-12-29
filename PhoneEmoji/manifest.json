@@ -1,11 +1,11 @@
 {
   "name": "Phone Emoji",
-  "description": "Use Android system emoji in native Discord message sizes. Requires a Discord 359.24 build with Phone Emoji support from ShiggyManager.",
+  "description": "Use phone emoji or import a custom font at Discord message emoji sizes. Custom fonts require a compatible ShiggyCord loader.",
   "authors": [
     {
       "name": "ShiggyCordPlugins"
     }
   ],
   "main": "index.js",
-  "hash": "7d1ce6a7aee2b68a84ca6931db1e7d4973960f0c872f95ace263e86071d70ea3"
+  "hash": "25aae1de4593c690a953fbc9588193b2c0e2dd27a412a35da638e32bbafb267c"
 }
