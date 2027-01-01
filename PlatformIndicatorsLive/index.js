@@ -27,7 +27,7 @@
     let svg;
     const tag = "pi-live";
     const report = name => {
-        if (!seen.has(name)) { seen.add(name); console.log("[PILive4] " + name); }
+        if (!seen.has(name)) { seen.add(name); console.log("[PILive5] " + name); }
     };
     const presence = metro.findByStoreName("PresenceStore");
     const sessions = metro.findByStoreName("SessionsStore");
@@ -97,13 +97,30 @@
         }
         return node;
     }
+    const inlineWrappers = new WeakMap();
+    function wrapInline(element, decorate) {
+        const type = element.type;
+        const isMemo = type?.$$typeof === Symbol.for("react.memo");
+        const render = isMemo ? type.type : type;
+        if (typeof render !== "function") return element;
+        let wrapped = inlineWrappers.get(type);
+        if (!wrapped) {
+            function InlinePlatformBadge(props) {
+                return decorate(props, render(props));
+            }
+            wrapped = isMemo ? R.memo(InlinePlatformBadge, type.compare ?? undefined) : InlinePlatformBadge;
+            inlineWrappers.set(type, wrapped);
+        }
+        return h(wrapped, {...element.props,key:element.key});
+    }
+
     function hook(obj,key,kind,fn) {
         if (typeof obj?.[key]!=="function") return false;
         try {
-            undo.push(patcher.after(key,obj,([p],result)=>{
+            undo.push(patcher.after(key,obj,([p,options],result)=>{
                 if (!result) return;
                 try {
-                    const out=fn(p,result);
+                    const out=fn(p,result,options);
                     if (out && out!==result) report(kind+" inserted");
                     return out;
                 } catch {report(kind+" incompatible");}
@@ -152,21 +169,9 @@
         }
         const jsx = globalThis.bunny?.api?.react?.jsx;
         if (typeof jsx?.onJsxCreate === "function" && typeof jsx.deleteJsxCreate === "function") {
-            const wrappers = new WeakMap();
-            const wrapDmItem = (render, element) => {
+            const wrapDmItem = (_render, element) => {
                 if (element.props?.channel?.isDM?.() !== true || !R.isValidElement(element)) return element;
-                const item = element.type;
-                let wrapped = wrappers.get(item);
-                if (!wrapped) {
-                    function DmItemWithBadge(props) {
-                        return addDmNameBadge(props, render(props));
-                    }
-                    wrapped = item?.$$typeof === Symbol.for("react.memo")
-                        ? R.memo(DmItemWithBadge, item.compare ?? undefined)
-                        : DmItemWithBadge;
-                    wrappers.set(item, wrapped);
-                }
-                return h(wrapped, {...element.props,key:element.key});
+                return wrapInline(element, addDmNameBadge);
             };
             jsx.onJsxCreate(dmName, wrapDmItem);
             undo.push(() => jsx.deleteJsxCreate(dmName, wrapDmItem));
@@ -191,10 +196,16 @@
             if (!id) return;
             return insert(out,c=>c?.props?.user?.id===id && c.props.name!=null,id,"profile");
         });
+        function addHeaderBadge(props, output) {
+            if (!enabled || !props?.userId || props.guildId) return output;
+            return insert(output, child => child?.props?.userId === props.userId, props.userId, "header");
+        }
         const title=metro.findByProps("renderChannelTitle","renderTitleWrapper");
-        if(!hook(title,"renderChannelTitle","header",(props,out)=>{
-            if (!props?.userId || props.guildId || !R.isValidElement(out)) return;
-            return row(out,props.userId,"header");
+        if(!hook(title,"renderChannelTitle","header",(_name,out,options)=>{
+            if (!R.isValidElement(out)) return;
+            const props = out.props;
+            if (!options?.userId || options.guildId || props?.userId !== options.userId || props.guildId) return;
+            return wrapInline(out, addHeaderBadge);
         }))report("header unavailable");
         const content=globalThis.bunny?.metro?.findByFilePath?.("modules/messages/native/renderer/createMessageContent.tsx",false);
         if(!hook(content,typeof content?.default==="function"?"default":"createMessageContent","chat",(p,out)=>{
