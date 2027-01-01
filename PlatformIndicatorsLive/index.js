@@ -119,8 +119,14 @@
         const tabs="modules/main_tabs_v2/native/";
         const jsx = globalThis.bunny?.api?.react?.jsx;
         if (typeof jsx?.onJsxCreate === "function" && typeof jsx.deleteJsxCreate === "function") {
-            const wrapPreview = (_type, element) => {
-                const channel = element.props?.channel;
+            const wrapPreview = (type, element) => {
+                // A shared JSX hook can already have wrapped the preview in an emoji provider.
+                let preview = element;
+                for (let depth = 0; depth < 3 && R.isValidElement(preview); depth++) {
+                    if (preview.type === type || preview.type?.type === type) break;
+                    preview = preview.props?.children;
+                }
+                const channel = preview?.props?.channel;
                 if (channel?.isDM?.() !== true) return element;
                 const id = recipient(channel) ?? channel.getRecipientId?.();
                 if (typeof id !== "string" || !id) return element;
