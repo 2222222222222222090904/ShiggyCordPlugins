@@ -1,10 +1,10 @@
-/*
- * SPDX-License-Identifier: GPL-3.0-or-later
- * Device SVG paths adapted from Vencord/Equicord Platform Indicators.
- * Copyright (c) 2022 Vendicated and contributors.
- */
 (function (v) {
     "use strict";
+    /*
+     * SPDX-License-Identifier: GPL-3.0-or-later
+     * Device SVG paths adapted from Vencord/Equicord Platform Indicators.
+     * Copyright (c) 2022 Vendicated and contributors.
+     */
     const { metro, patcher, plugin } = v;
     const { React: R, ReactNative: RN } = metro.common;
     const h = R.createElement;
