@@ -106,12 +106,19 @@
         let wrapped = inlineWrappers.get(type);
         if (!wrapped) {
             function InlinePlatformBadge(props) {
-                return decorate(props, render(props));
+                const original = render(props);
+                try {
+                    return decorate(props, original);
+                } catch {
+                    report("inline badge unavailable");
+                    return original;
+                }
             }
             wrapped = isMemo ? R.memo(InlinePlatformBadge, type.compare ?? undefined) : InlinePlatformBadge;
             inlineWrappers.set(type, wrapped);
         }
-        return h(wrapped, {...element.props,key:element.key});
+        const props = element.key == null ? element.props : {...element.props, key:element.key};
+        return h(wrapped, props);
     }
 
     function hook(obj,key,kind,fn) {
@@ -149,7 +156,7 @@
         if (undo.length) return;
         if (!stores.includes(presence) || !flux?.useStateFromStores) return report("presence unavailable");
         enabled=true;
-        svg=metro.findByProps("Svg","Path","Circle","Rect");
+        try { svg=metro.findByProps("Svg","Path","Circle","Rect"); } catch { svg=undefined; }
         for (const [key,[asset]] of Object.entries(icons)) {
             try {sources[key]=v.ui.assets.getAssetIDByName(asset);} catch {}
         }
@@ -226,5 +233,12 @@
                 h(RN.Text,{style:{color,fontSize:16,flex:1}},label),
                 h(RN.Switch,{value:settings[key]!==false,onValueChange:value=>{settings[key]=value;}}))));
     }
-    return {onLoad,onUnload(){enabled=false;while(undo.length)undo.pop()();seen.clear();},settings:Settings};
+    function onUnload() {
+        enabled=false;
+        while (undo.length) {
+            try { undo.pop()(); } catch { report("hook cleanup unavailable"); }
+        }
+        seen.clear();
+    }
+    return {onLoad,onUnload,settings:Settings};
 })(vendetta);
