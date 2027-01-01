@@ -14,7 +14,7 @@
     let enabled=false;
     const tag = "pi-live";
     const report = name => {
-        if (!seen.has(name)) { seen.add(name); console.log("[PILive1] " + name); }
+        if (!seen.has(name)) { seen.add(name); console.log("[PILive2] " + name); }
     };
     const presence = metro.findByStoreName("PresenceStore");
     const sessions = metro.findByStoreName("SessionsStore");
@@ -117,13 +117,30 @@
             try {sources[key]=v.ui.assets.getAssetIDByName(asset);} catch {}
         }
         const tabs="modules/main_tabs_v2/native/";
-        component(tabs+"tabs/messages/items/channel/MessagesItemChannelContent.tsx","MessagesItemChannelContent","dm",(p,out)=>{
-            const id=recipient(p?.channel);
-            if (!id) return;
-            const next=insert(out,c=>!!c?.props?.ellipsizeMode,id,"dm");
-            if(next===out)report("dm unchanged");
-            return next;
-        });
+        const jsx = globalThis.bunny?.api?.react?.jsx;
+        if (typeof jsx?.onJsxCreate === "function" && typeof jsx.deleteJsxCreate === "function") {
+            const wrapPreview = (_type, element) => {
+                const channel = element.props?.channel;
+                if (channel?.isDM?.() !== true) return element;
+                const id = recipient(channel) ?? channel.getRecipientId?.();
+                if (typeof id !== "string" || !id) return element;
+                report("dm inserted");
+                return h(RN.View, {key: element.key, style:{flexDirection:"row", alignItems:"center", minWidth:0}},
+                    h(RN.View, {style:{flex:1, minWidth:0}}, element),
+                    indicator(id, "dm"));
+            };
+            jsx.onJsxCreate("ChannelRowPreview", wrapPreview);
+            undo.push(() => jsx.deleteJsxCreate("ChannelRowPreview", wrapPreview));
+            report("dm preview hooked");
+        } else {
+            component(tabs+"tabs/messages/items/channel/MessagesItemChannelContent.tsx","MessagesItemChannelContent","dm",(p,out)=>{
+                const id=recipient(p?.channel);
+                if (!id) return;
+                const next=insert(out,c=>!!c?.props?.ellipsizeMode,id,"dm");
+                if(next===out)report("dm unchanged");
+                return next;
+            });
+        }
         component(tabs+"shared_components/user_list/UserRow.tsx","UserRow","member",(p,out)=>{
             const id=p?.user?.id;
             const label=out.props?.label;
