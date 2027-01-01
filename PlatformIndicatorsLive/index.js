@@ -27,7 +27,7 @@
     let svg;
     const tag = "pi-live";
     const report = name => {
-        if (!seen.has(name)) { seen.add(name); console.log("[PILive3] " + name); }
+        if (!seen.has(name)) { seen.add(name); console.log("[PILive4] " + name); }
     };
     const presence = metro.findByStoreName("PresenceStore");
     const sessions = metro.findByStoreName("SessionsStore");
@@ -137,35 +137,42 @@
             try {sources[key]=v.ui.assets.getAssetIDByName(asset);} catch {}
         }
         const tabs="modules/main_tabs_v2/native/";
+        const dmName = "MessagesItemChannelContent";
+        const dmPath = tabs+"tabs/messages/items/channel/MessagesItemChannelContent.tsx";
+        function addDmNameBadge(props, output) {
+            if (!enabled) return output;
+            const channel = props?.channel;
+            if (channel?.isDM?.() === false || channel?.isMultiUserDM?.()) return output;
+            const id = recipient(channel) ?? channel?.getRecipientId?.();
+            if (typeof id !== "string" || !id) return output;
+            // Match the DM username in the name-and-badge row, ahead of message previews.
+            const next = insert(output, child => !!child?.props?.ellipsizeMode, id, "dm");
+            report(next === output ? "dm name missing" : "dm name inserted");
+            return next;
+        }
         const jsx = globalThis.bunny?.api?.react?.jsx;
         if (typeof jsx?.onJsxCreate === "function" && typeof jsx.deleteJsxCreate === "function") {
-            const wrapPreview = (type, element) => {
-                // A shared JSX hook can already have wrapped the preview in an emoji provider.
-                let preview = element;
-                for (let depth = 0; depth < 3 && R.isValidElement(preview); depth++) {
-                    if (preview.type === type || preview.type?.type === type) break;
-                    preview = preview.props?.children;
+            const wrappers = new WeakMap();
+            const wrapDmItem = (render, element) => {
+                if (element.props?.channel?.isDM?.() !== true || !R.isValidElement(element)) return element;
+                const item = element.type;
+                let wrapped = wrappers.get(item);
+                if (!wrapped) {
+                    function DmItemWithBadge(props) {
+                        return addDmNameBadge(props, render(props));
+                    }
+                    wrapped = item?.$$typeof === Symbol.for("react.memo")
+                        ? R.memo(DmItemWithBadge, item.compare ?? undefined)
+                        : DmItemWithBadge;
+                    wrappers.set(item, wrapped);
                 }
-                const channel = preview?.props?.channel;
-                if (channel?.isDM?.() !== true) return element;
-                const id = recipient(channel) ?? channel.getRecipientId?.();
-                if (typeof id !== "string" || !id) return element;
-                report("dm inserted");
-                return h(RN.View, {key: element.key, style:{flexDirection:"row", alignItems:"center", minWidth:0}},
-                    h(RN.View, {style:{flex:1, minWidth:0}}, element),
-                    indicator(id, "dm"));
+                return h(wrapped, {...element.props,key:element.key});
             };
-            jsx.onJsxCreate("ChannelRowPreview", wrapPreview);
-            undo.push(() => jsx.deleteJsxCreate("ChannelRowPreview", wrapPreview));
-            report("dm preview hooked");
+            jsx.onJsxCreate(dmName, wrapDmItem);
+            undo.push(() => jsx.deleteJsxCreate(dmName, wrapDmItem));
+            report("dm name hooked");
         } else {
-            component(tabs+"tabs/messages/items/channel/MessagesItemChannelContent.tsx","MessagesItemChannelContent","dm",(p,out)=>{
-                const id=recipient(p?.channel);
-                if (!id) return;
-                const next=insert(out,c=>!!c?.props?.ellipsizeMode,id,"dm");
-                if(next===out)report("dm unchanged");
-                return next;
-            });
+            component(dmPath,dmName,"dm",addDmNameBadge);
         }
         component(tabs+"shared_components/user_list/UserRow.tsx","UserRow","member",(p,out)=>{
             const id=p?.user?.id;
