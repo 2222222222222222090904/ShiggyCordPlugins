@@ -18,7 +18,7 @@
         embedded: { path: "M3.06 20.4q-1.53 0-2.37-1.065T.06 16.74l1.26-9q.27-1.8 1.605-2.97T6.06 3.6h11.88q1.8 0 3.135 1.17t1.605 2.97l1.26 9q.21 1.53-.63 2.595T20.94 20.4q-.63 0-1.17-.225T18.78 19.5l-2.7-2.7H7.92l-2.7 2.7q-.45.45-.99.675t-1.17.225Zm14.94-7.2q.51 0 .855-.345T19.2 12q0-.51-.345-.855T18 10.8q-.51 0-.855.345T16.8 12q0 .51.345 .855T18 13.2Zm-2.4-3.6q.51 0 .855-.345T16.8 8.4q0-.51-.345-.855T15.6 7.2q-.51 0-.855.345T14.4 8.4q0 .51.345 .855T15.6 9.6ZM6.9 13.2h1.8v-2.1h2.1v-1.8h-2.1v-2.1h-1.8v2.1h-2.1v1.8h2.1v2.1Z", viewBox: "0 0 24 24", size: 15 },
         vr: { path: "M8.46 8.64a1 1 0 0 1 1 1c0 .44-.3.8-.72.92l-.11.07c-.08.06-.2.19-.2.41a.99.99 0 0 1-.98.86h-.06a1 1 0 0 1-.94-1.05l.02-.32c.05-1.06.92-1.9 1.99-1.9ZM15.55 5a5.5 5.5 0 0 1 5.15 3.67h.3a2 2 0 0 1 2 2v3.18a2 2 0 0 1-2 1.99h-.2A4.54 4.54 0 0 1 16.55 19a4.45 4.45 0 0 1-3.6-1.83 1.2 1.2 0 0 0-1.9 0 4.44 4.44 0 0 1-3.9 1.82 4.54 4.54 0 0 1-3.94-3.15H3a2 2 0 0 1-2-2v-3.18c0-1.1.9-1.99 2-1.99h.3A5.5 5.5 0 0 1 8.46 5h7.09Zm-7.1 2C6.6 7 5.06 8.5 4.97 10.41l-.02.66v3.18c0 1.43 1.05 2.66 2.34 2.74.85.06 1.63-.32 2.14-1.01a3.2 3.2 0 0 1 2.57-1.3c1 0 1.97.48 2.57 1.3.5.69 1.3 1.08 2.14 1.01 1.3-.08 2.34-1.31 2.34-2.74l-.02-3.84a3.54 3.54 0 0 0-3.49-3.43H8.45Z", viewBox: "0 4 24 16", size: 15 },
     };
-    const colors = {online:"#23a55a",idle:"#f0b232",dnd:"#f23f43"};
+    const colors = {online:"#23a55a",idle:"#f0b232",dnd:"#f23f43",offline:"#80848e"};
     const labels = {dm:"Direct messages", header:"DM header", member:"Member lists", profile:"Profile name", chat:"Message timestamps"};
     const sources = {};
     const undo = [];
@@ -34,18 +34,33 @@
     const users = metro.findByStoreName("UserStore");
     const flux = metro.findByProps("useStateFromStores");
     const stores = [presence,sessions,users].filter(store=>typeof store?.addChangeListener==="function");
+    function platformStatuses(data, includeOffline = false) {
+        return Object.keys(icons).flatMap(client => {
+            const status = data?.[client];
+            if (status === "offline" && !includeOffline) return [];
+            if (!Object.prototype.hasOwnProperty.call(colors, status)) return [];
+            return [client + ":" + status];
+        }).join(",");
+    }
+
     function statuses(id) {
         if (!id) return "";
-        let data = presence?.getClientStatus?.(id) ?? presence?.getState?.()?.clientStatuses?.[id];
         if (id === users?.getCurrentUser?.()?.id) {
             const current = {};
             for (const item of Object.values(sessions?.getSessions?.() ?? {})) {
                 const client = item?.clientInfo?.client;
-                if (icons[client] && colors[item.status]) current[client] = item.status;
+                if (!Object.prototype.hasOwnProperty.call(icons, client)) continue;
+                const status = item.status === "online" || item.status === "idle" || item.status === "dnd"
+                    ? item.status
+                    : "offline";
+                // A quiet duplicate should not hide an active session for the same device type.
+                if (status !== "offline" || !current[client]) current[client] = status;
             }
-            if (Object.keys(current).length) data = current;
+            const own = platformStatuses(current, true);
+            if (own) return own;
         }
-        return Object.keys(icons).filter(key=>colors[data?.[key]]).map(key=>key+":"+data[key]).join(",");
+        const data = presence?.getClientStatus?.(id) ?? presence?.getState?.()?.clientStatuses?.[id];
+        return platformStatuses(data);
     }
     function Platforms({id, surface}) {
         v.storage.useProxy(settings);
