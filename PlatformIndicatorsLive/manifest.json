@@ -1,6 +1,6 @@
 {
   "name": "Platform Indicators Live",
-  "description": "Live device icons for DMs, member lists and profiles, with optional icons on message timestamps. Keeps Discord's mobile status.",
+  "description": "Live device icons for DM names, conversation headers, member lists and profiles. Preserves Discord's native mobile status.",
   "authors": [
     {
       "name": "Local build",
@@ -11,5 +11,5 @@
   "vendetta": {
     "icon": "ic_person_status"
   },
-  "hash": "a292b4d167f6c80b26d942005ce3aedebcd0efd2e1f60986d717f13853c13d3a"
+  "hash": "8ee44c35fd279d50420c4bf8e854aa63cc3dbdf6a459735826f23612c8475e30"
 }
