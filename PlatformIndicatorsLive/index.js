@@ -32,8 +32,11 @@
     const presence = metro.findByStoreName("PresenceStore");
     const sessions = metro.findByStoreName("SessionsStore");
     const users = metro.findByStoreName("UserStore");
+    const voice = metro.findByStoreName("VoiceStateStore");
+    const selected = metro.findByStoreName("SelectedChannelStore");
+    const voicePlatforms = metro.findByProps("VoicePlatforms","ParticipantTypes")?.VoicePlatforms;
     const flux = metro.findByProps("useStateFromStores");
-    const stores = [presence,sessions,users].filter(store=>typeof store?.addChangeListener==="function");
+    const stores = [presence,sessions,users,voice,selected].filter(store=>typeof store?.addChangeListener==="function");
     function platformStatuses(data, includeOffline = false) {
         return Object.keys(icons).flatMap(client => {
             const status = data?.[client];
@@ -41,6 +44,19 @@
             if (!Object.prototype.hasOwnProperty.call(colors, status)) return [];
             return [client + ":" + status];
         }).join(",");
+    }
+
+    function offlineCallBadge(id) {
+        if (presence?.getStatus?.(id) !== "offline" || !voicePlatforms) return "";
+        const channel = selected?.getVoiceChannelId?.();
+        // isInChannel without a target validates the current client session.
+        if (!channel || voice?.isInChannel?.(channel) !== true) return "";
+        if (voice.getVoiceStateForChannel?.(channel, id)?.channelId !== channel) return "";
+        const platform = voice.getVoicePlatformForChannel?.(channel, id);
+        if (platform == null) return "";
+        if (platform === voicePlatforms.MOBILE) return "mobile:offline";
+        if (platform === voicePlatforms.DESKTOP) return "desktop:offline";
+        return "";
     }
 
     function statuses(id) {
@@ -60,7 +76,7 @@
             if (own) return own;
         }
         const data = presence?.getClientStatus?.(id) ?? presence?.getState?.()?.clientStatuses?.[id];
-        return platformStatuses(data);
+        return platformStatuses(data) || offlineCallBadge(id);
     }
     function Platforms({id, surface}) {
         v.storage.useProxy(settings);
