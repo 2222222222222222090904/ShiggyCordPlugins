@@ -19,7 +19,7 @@
         vr: { path: "M8.46 8.64a1 1 0 0 1 1 1c0 .44-.3.8-.72.92l-.11.07c-.08.06-.2.19-.2.41a.99.99 0 0 1-.98.86h-.06a1 1 0 0 1-.94-1.05l.02-.32c.05-1.06.92-1.9 1.99-1.9ZM15.55 5a5.5 5.5 0 0 1 5.15 3.67h.3a2 2 0 0 1 2 2v3.18a2 2 0 0 1-2 1.99h-.2A4.54 4.54 0 0 1 16.55 19a4.45 4.45 0 0 1-3.6-1.83 1.2 1.2 0 0 0-1.9 0 4.44 4.44 0 0 1-3.9 1.82 4.54 4.54 0 0 1-3.94-3.15H3a2 2 0 0 1-2-2v-3.18c0-1.1.9-1.99 2-1.99h.3A5.5 5.5 0 0 1 8.46 5h7.09Zm-7.1 2C6.6 7 5.06 8.5 4.97 10.41l-.02.66v3.18c0 1.43 1.05 2.66 2.34 2.74.85.06 1.63-.32 2.14-1.01a3.2 3.2 0 0 1 2.57-1.3c1 0 1.97.48 2.57 1.3.5.69 1.3 1.08 2.14 1.01 1.3-.08 2.34-1.31 2.34-2.74l-.02-3.84a3.54 3.54 0 0 0-3.49-3.43H8.45Z", viewBox: "0 4 24 16", size: 15 },
     };
     const colors = {online:"#23a55a",idle:"#f0b232",dnd:"#f23f43",offline:"#80848e"};
-    const labels = {dm:"Direct messages", header:"DM header", member:"Member lists", profile:"Profile name"};
+    const labels = {dm:"Direct messages", header:"DM header", member:"Member lists", profile:"Profile name", avatar:"Phone shape on avatar status"};
     const sources = {};
     const undo = [];
     const seen = new Set();
@@ -183,6 +183,87 @@
         if (!targets.size) add(metro.findByName?.(name,false),"default");
         if (!targets.size) report(kind+" unavailable");
     }
+    function isActiveStatus(status) {
+        return status === "online" || status === "idle" || status === "dnd";
+    }
+
+    function addAvatarPhoneHooks(jsx) {
+        const wrappedAvatars = new WeakMap();
+        const avatarPath = "design/void/Avatar/native/Avatar.tsx";
+        const statusPath = "design/void/Status/native/Status.tsx";
+        const byPath = globalThis.bunny?.metro?.findByFilePath;
+        const avatarModule = byPath?.(avatarPath, false);
+        const statusModule = byPath?.(statusPath, false);
+        const stockAvatar = avatarModule?.default ?? avatarModule?.Avatar;
+
+        function wrapAvatar(render, element) {
+            const props = element.props;
+            if ((stockAvatar && element.type !== stockAvatar && render !== stockAvatar && render !== stockAvatar.type) ||
+                !props?.user?.id || !isActiveStatus(props.status) || props.streaming || props.isVROnline) return element;
+
+            const original = element.type;
+            let wrapped = wrappedAvatars.get(original);
+            if (!wrapped) {
+                wrapped = R.forwardRef(function PhonePresenceAvatar(props, ref) {
+                    v.storage.useProxy(settings);
+                    const id = props.user?.id;
+                    const activeOnPhone = flux.useStateFromStores(stores, () =>
+                        statuses(id).split(",").some(entry => entry.startsWith("mobile:") && isActiveStatus(entry.slice(7))),
+                    [id]);
+                    const usePhone = enabled && settings.avatar !== false && activeOnPhone &&
+                        isActiveStatus(props.status) && !props.streaming && !props.isVROnline;
+                    const nextProps = usePhone && !props.isMobileOnline ? {...props,isMobileOnline:true} : props;
+                    if (usePhone) report("avatar phone shape");
+                    return h(original,ref == null ? nextProps : {...nextProps,ref});
+                });
+                wrappedAvatars.set(original,wrapped);
+            }
+            return h(wrapped,{...props,key:element.key,
+                ref:props.ref ?? Object.getOwnPropertyDescriptor(element,"ref")?.value});
+        }
+
+        function tintStatusImage(node, tintColor) {
+            if (!R.isValidElement(node)) return node;
+            const props = node.props;
+            if (props?.resizeMode === "stretch" && props.source != null) {
+                return R.cloneElement(node,{style:[props.style,{tintColor}]});
+            }
+            if (Array.isArray(props?.children)) {
+                const children = props.children.slice();
+                for (let i=0;i<children.length;i++) {
+                    const next = tintStatusImage(children[i],tintColor);
+                    if (next !== children[i]) {
+                        children[i] = next;
+                        return R.cloneElement(node,{},...children);
+                    }
+                }
+            } else if (props?.children != null) {
+                const next = tintStatusImage(props.children,tintColor);
+                if (next !== props.children) return R.cloneElement(node,{},next);
+            }
+            return node;
+        }
+
+        function tintMobileStatus(props, output) {
+            if (!enabled || settings.avatar === false || !props?.isMobileOnline || props.streaming || props.isVROnline) return output;
+            const tint = props.status === "idle" ? "#faa61a" : props.status === "dnd" ? "#f04747" : undefined;
+            return tint ? tintStatusImage(output,tint) : output;
+        }
+
+        jsx.onJsxCreate("Avatar",wrapAvatar);
+        undo.push(() => jsx.deleteJsxCreate("Avatar",wrapAvatar));
+        for (const [name,stock] of [["Status",statusModule?.default],["StatusWithTyping",statusModule?.StatusWithTyping]]) {
+            if (!stock) continue;
+            const wrapStatus = (render,element) => {
+                if ((render !== stock && element.type !== stock && render !== stock.type) ||
+                    !element.props?.isMobileOnline || !["idle","dnd"].includes(element.props.status)) return element;
+                return wrapInline(element,tintMobileStatus);
+            };
+            jsx.onJsxCreate(name,wrapStatus);
+            undo.push(() => jsx.deleteJsxCreate(name,wrapStatus));
+        }
+    }
+
     function onLoad() {
         if (undo.length) return;
         if (!stores.includes(presence) || !flux?.useStateFromStores) return report("presence unavailable");
@@ -211,6 +292,10 @@
                 if (element.props?.channel?.isDM?.() !== true || !R.isValidElement(element)) return element;
                 return wrapInline(element, addDmNameBadge);
             };
+            if (typeof R.forwardRef === "function") {
+                try { addAvatarPhoneHooks(jsx); }
+                catch { report("avatar phone shape unavailable"); }
+            }
             jsx.onJsxCreate(dmName, wrapDmItem);
             undo.push(() => jsx.deleteJsxCreate(dmName, wrapDmItem));
             report("dm name hooked");
