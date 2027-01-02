@@ -187,19 +187,69 @@
         return status === "online" || status === "idle" || status === "dnd";
     }
 
+    function isOfflineStatus(status) {
+        return status === "offline" || status === "invisible";
+    }
+
     function addAvatarPhoneHooks(jsx) {
         const wrappedAvatars = new WeakMap();
-        const avatarPath = "design/void/Avatar/native/Avatar.tsx";
-        const statusPath = "design/void/Status/native/Status.tsx";
         const byPath = globalThis.bunny?.metro?.findByFilePath;
-        const avatarModule = byPath?.(avatarPath, false);
-        const statusModule = byPath?.(statusPath, false);
+        const avatarModule = byPath?.("design/void/Avatar/native/Avatar.tsx", false);
         const stockAvatar = avatarModule?.default ?? avatarModule?.Avatar;
+        const statusModule = byPath?.("design/void/Status/native/Status.tsx", false);
+
+        function replaceFirst(node, update) {
+            if (!R.isValidElement(node)) return node;
+            const replacement = update(node);
+            if (replacement !== node) return replacement;
+            const children = node.props?.children;
+            if (Array.isArray(children)) {
+                for (let i = 0; i < children.length; i++) {
+                    const child = replaceFirst(children[i], update);
+                    if (child === children[i]) continue;
+                    const next = children.slice();
+                    next[i] = child;
+                    return R.cloneElement(node, {}, ...next);
+                }
+            } else if (children != null) {
+                const child = replaceFirst(children, update);
+                if (child !== children) return R.cloneElement(node, {}, child);
+            }
+            return node;
+        }
+
+        function decorateStatusImage(props, output) {
+            const {platform,tintColor} = props.shiggyAvatarStatus;
+            return replaceFirst(output, image => {
+                if (image.props?.resizeMode !== "stretch" || image.props.source == null) return image;
+                if (platform === "desktop") {
+                    if (!svg) return image;
+                    const {path,viewBox} = deviceGlyphs.desktop;
+                    return h(RN.View,{pointerEvents:"none",style:image.props.style},
+                        h(svg.Svg,{width:"100%",height:"100%",viewBox,accessible:true,accessibilityLabel:"desktop, offline"},
+                            h(svg.Path,{d:path,fill:tintColor})));
+                }
+                report("avatar phone tint applied");
+                return R.cloneElement(image, {tintColor, style:[image.props.style,{tintColor}]});
+            });
+        }
+
+        function decorateAvatarStatus(output, platform, tintColor) {
+            return replaceFirst(output, status => {
+                const type = status.type;
+                const render = type?.$$typeof === Symbol.for("react.memo") ? type.type : type;
+                if (!status.props || (platform === "mobile" && !status.props.isMobileOnline) ||
+                    (type !== statusModule?.default && type !== statusModule?.StatusWithTyping &&
+                        render?.name !== "Status" && render?.name !== "StatusWithTyping")) return status;
+                const styled = R.cloneElement(status, {shiggyAvatarStatus:{platform,tintColor}});
+                return wrapInline(styled, decorateStatusImage);
+            });
+        }
 
         function wrapAvatar(render, element) {
             const props = element.props;
             if ((stockAvatar && element.type !== stockAvatar && render !== stockAvatar && render !== stockAvatar.type) ||
-                !props?.user?.id || !isActiveStatus(props.status) || props.streaming || props.isVROnline) return element;
+                !props?.user?.id || (!isActiveStatus(props.status) && !isOfflineStatus(props.status)) || props.streaming || props.isVROnline) return element;
 
             const original = element.type;
             let wrapped = wrappedAvatars.get(original);
@@ -207,62 +257,38 @@
                 wrapped = R.forwardRef(function PhonePresenceAvatar(props, ref) {
                     v.storage.useProxy(settings);
                     const id = props.user?.id;
-                    const activeOnPhone = flux.useStateFromStores(stores, () =>
-                        statuses(id).split(",").some(entry => entry.startsWith("mobile:") && isActiveStatus(entry.slice(7))),
-                    [id]);
-                    const usePhone = enabled && settings.avatar !== false && activeOnPhone &&
-                        isActiveStatus(props.status) && !props.streaming && !props.isVROnline;
-                    const nextProps = usePhone && !props.isMobileOnline ? {...props,isMobileOnline:true} : props;
-                    if (usePhone) report("avatar phone shape");
-                    return h(original,ref == null ? nextProps : {...nextProps,ref});
+                    const mobileStatus = flux.useStateFromStores(stores, () => statuses(id).split(",")
+                        .find(entry => entry.startsWith("mobile:"))?.slice(7), [id]);
+                    const accountStatus = flux.useStateFromStores(stores, () => presence?.getStatus?.(id), [id]);
+                    const callBadge = flux.useStateFromStores(stores, () =>
+                        id && id !== users?.getCurrentUser?.()?.id ? offlineCallBadge(id) : "", [id]);
+                    const canDecorate = enabled && settings.avatar !== false && !props.streaming && !props.isVROnline;
+                    const offlineDevice = canDecorate && isOfflineStatus(props.status) ? callBadge.split(":")[0] : "";
+                    const usePhone = canDecorate && ((isActiveStatus(mobileStatus) && isActiveStatus(props.status)) ||
+                        offlineDevice === "mobile");
+                    const nextProps = ref == null ? {...props} : {...props,ref};
+                    if (usePhone) {
+                        nextProps.isMobileOnline = true;
+                        report("avatar phone shape");
+                    }
+                    const output = render(nextProps);
+                    if (offlineDevice === "desktop" || offlineDevice === "mobile") {
+                        return decorateAvatarStatus(output, offlineDevice, colors.offline);
+                    }
+                    if (!usePhone) return output;
+                    const status = [accountStatus, props.status, mobileStatus].find(value => value === "idle" || value === "dnd");
+                    return status ? decorateAvatarStatus(output, "mobile", status === "idle" ? "#faa61a" : "#f04747") : output;
                 });
-                wrappedAvatars.set(original,wrapped);
+                wrappedAvatars.set(original, wrapped);
             }
             return h(wrapped,{...props,key:element.key,
                 ref:props.ref ?? Object.getOwnPropertyDescriptor(element,"ref")?.value});
         }
 
-        function tintStatusImage(node, tintColor) {
-            if (!R.isValidElement(node)) return node;
-            const props = node.props;
-            if (props?.resizeMode === "stretch" && props.source != null) {
-                return R.cloneElement(node,{style:[props.style,{tintColor}]});
-            }
-            if (Array.isArray(props?.children)) {
-                const children = props.children.slice();
-                for (let i=0;i<children.length;i++) {
-                    const next = tintStatusImage(children[i],tintColor);
-                    if (next !== children[i]) {
-                        children[i] = next;
-                        return R.cloneElement(node,{},...children);
-                    }
-                }
-            } else if (props?.children != null) {
-                const next = tintStatusImage(props.children,tintColor);
-                if (next !== props.children) return R.cloneElement(node,{},next);
-            }
-            return node;
-        }
-
-        function tintMobileStatus(props, output) {
-            if (!enabled || settings.avatar === false || !props?.isMobileOnline || props.streaming || props.isVROnline) return output;
-            const tint = props.status === "idle" ? "#faa61a" : props.status === "dnd" ? "#f04747" : undefined;
-            return tint ? tintStatusImage(output,tint) : output;
-        }
-
         jsx.onJsxCreate("Avatar",wrapAvatar);
         undo.push(() => jsx.deleteJsxCreate("Avatar",wrapAvatar));
-        for (const [name,stock] of [["Status",statusModule?.default],["StatusWithTyping",statusModule?.StatusWithTyping]]) {
-            if (!stock) continue;
-            const wrapStatus = (render,element) => {
-                if ((render !== stock && element.type !== stock && render !== stock.type) ||
-                    !element.props?.isMobileOnline || !["idle","dnd"].includes(element.props.status)) return element;
-                return wrapInline(element,tintMobileStatus);
-            };
-            jsx.onJsxCreate(name,wrapStatus);
-            undo.push(() => jsx.deleteJsxCreate(name,wrapStatus));
-        }
     }
+
 
     function onLoad() {
         if (undo.length) return;

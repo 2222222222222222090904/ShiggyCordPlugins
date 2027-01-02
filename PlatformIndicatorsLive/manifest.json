@@ -1,6 +1,6 @@
 {
   "name": "Platform Indicators Live",
-  "description": "Live device icons for DM names, conversation headers, member lists and profiles. Uses the phone shape for active mobile avatar statuses.",
+  "description": "Live device icons for DM names, conversation headers, member lists and profiles. Matches phone avatar colors to presence and shows offline call devices.",
   "authors": [
     {
       "name": "Local build",
@@ -11,5 +11,5 @@
   "vendetta": {
     "icon": "ic_person_status"
   },
-  "hash": "8bb0bb8f32f9e6064f947141b9efa438fc0a91ee078f395d22a53843b32cc67e"
+  "hash": "30434cc19750f1b8ee5505e54dcef71d53d26eb2541030d56c91cccaed8d5d7b"
 }
